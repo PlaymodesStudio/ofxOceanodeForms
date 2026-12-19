@@ -34,7 +34,9 @@
         FORMS_EXPORT_SOUND(kickTune); FORMS_EXPORT_SOUND(kickGain); FORMS_EXPORT_SOUND(volume);
         FORMS_EXPORT_SOUND(limit); FORMS_EXPORT_SOUND(lrBalance);
 #undef FORMS_EXPORT_SOUND
-        for(auto& l : s.layers) j["layers"].push_back({{"on", l.on}, {"level", l.level}, {"pan", l.pan}, {"spread", l.spread}, {"reverb", l.reverb}});
+        for(auto& l : s.layers) j["layers"].push_back({{"on", l.on}, {"level", l.level}, {"pan", l.pan}, {"spread", l.spread}, {"reverb", l.reverb},
+            {"eqLow", l.eqLow}, {"eqMid", l.eqMid}, {"eqMidPitch", l.eqMidPitch}, {"eqHigh", l.eqHigh}, {"lowCut", l.lowCut}, {"highCut", l.highCut}, {"detune", l.detune}, {"lag", l.lag},
+            {"reverbSend", l.reverbSend}, {"loudness", l.loudness}, {"spreadLow", l.spreadLow}, {"spreadHigh", l.spreadHigh}, {"duckDepth", l.duckDepth}, {"attack", l.attack}});
         return j;
     }
     static forms::SoundSettings readSound(const forms::json& j){
@@ -50,7 +52,10 @@
 #undef FORMS_EXPORT_SOUND
         s.layers.resize(j.at("layers").size());
         for(int i = 0; i < (int)s.layers.size(); ++i){ auto& l = j.at("layers").at(i); auto& d = s.layers[i];
-            d.on = l.at("on"); d.level = l.at("level"); d.pan = l.at("pan"); d.spread = l.at("spread"); d.reverb = l.at("reverb"); }
+            d.on = l.at("on"); d.level = l.at("level"); d.pan = l.at("pan"); d.spread = l.at("spread"); d.reverb = l.at("reverb");
+            d.eqLow = l.value("eqLow", d.eqLow); d.eqMid = l.value("eqMid", d.eqMid); d.eqMidPitch = l.value("eqMidPitch", d.eqMidPitch); d.eqHigh = l.value("eqHigh", d.eqHigh);
+            d.lowCut = l.value("lowCut", d.lowCut); d.highCut = l.value("highCut", d.highCut); d.detune = l.value("detune", d.detune); d.lag = l.value("lag", d.lag);
+            d.reverbSend = l.value("reverbSend", d.reverbSend); d.loudness = l.value("loudness", d.loudness); d.spreadLow = l.value("spreadLow", d.spreadLow); d.spreadHigh = l.value("spreadHigh", d.spreadHigh); d.duckDepth = l.value("duckDepth", d.duckDepth); d.attack = l.value("attack", d.attack); }
         return s;
     }
     void drawGLExportTab(){
@@ -111,7 +116,11 @@
                 j["kickGate"]=head.gate;
                 j["imageMul"] = postCtl.enabled ? postCtl.val.get() * (postCtl.useOpacity ? std::max(.001f, head.opacity) : 1.f) : head.opacity;
                 j["reverbMult"] = soundCtl.reverbMult.get();
-                forms::SoundSettings settings; soundCtl.apply(settings); j["sound"] = soundJson(settings);
+                forms::SoundSettings settings; soundCtl.apply(settings);
+                // each layer with its scene layer's own sound on top, as on stage
+                for(int l = 0; l < (int)settings.layers.size() && l < (int)scene->second.layers.size(); l++)
+                    if(scene->second.layers[l].sound.is_object()) settings.layers[l] = forms::LayerSoundValues::from(scene->second.layers[l].sound).applyTo(settings.layers[l]);
+                j["sound"] = soundJson(settings);
                 j["scsynth"]=ofToDataPath("Supercollider/Scsynth/bin/scsynth",true);
                 // the server plugins the SynthDefs need (FormsSparseBank): the app's Extensions folder, as the live server gets
                 j["ugens"]=ofToDataPath("Supercollider/Extensions",true);
@@ -160,8 +169,9 @@
                     auto& ld = scene->second.layers[i]; auto fx = layerFxSettings(i, 4.0 * im->bars);
                     forms::json perlin={{"amount",fx.maskAmount},{"width",fx.maskWidth},{"height",fx.maskHeight},{"contrast",fx.maskContrast},{"threshold",fx.maskThreshold},{"blur",fx.maskBlur/std::max(1.f,(float)viewH)},{"invert",fx.maskInvert},{"seed",fx.maskSeed},{"speed",fx.maskSpeed}};
                     j["layers"].push_back({{"recipe", req}, {"index", i}, {"root", scene->second.root}, {"gain", ld.gain}, {"blend", ld.blend}, {"cover", ld.cover}, {"perlin",perlin},
+                        {"tails", {{"trailLow", fx.trailLow}, {"trailHigh", fx.trailHigh}, {"antiLow", fx.antiLow}, {"antiHigh", fx.antiHigh}}},
                         {"echo", {{"beats", postCtl.fxOn ? postCtl.echoBeats[i].get() : 0.f}, {"feedback", fx.echoFeedback}, {"mix", fx.echoMix}, {"low", fx.echoLow}, {"high", fx.echoHigh}}},
-                        {"fx", {fx.hBlur / std::max(1.f, (float)viewW), fx.vBlur / std::max(1.f, (float)viewH), postCtl.fxOn ? postCtl.trailBeats[i].get() : 0.f, fx.trailLevel}}});
+                        {"fx", {fx.hBlur / std::max(1.f, (float)viewW), fx.vBlur / std::max(1.f, (float)viewH), postCtl.fxOn ? postCtl.trailBeats[i].get() : 0.f, fx.trailLevel, postCtl.fxOn ? postCtl.antiBeats[i].get() : 0.f, fx.antiLevel}}});
                 }
             }
             if(j.at("layers").empty()) throw std::runtime_error("No audible scene layers to export.");
@@ -325,6 +335,9 @@
             tex.draw(-phase*w,0,w,h); tex.draw((1-phase)*w,0,w,h); ofPopStyle(); glExportLayerFrame.end();
             auto f=meta.at("fx").get<std::vector<float>>(); forms::LayerFxSettings fx;
             fx.hBlur=f[0]*w; fx.vBlur=f[1]*h; fx.trailPx=f[2]*w/(4.f*meta.at("recipe").value("bars",8.0)); fx.trailLevel=f[3];
+            { auto tails=meta.value("tails",forms::json::object());   // absent in older recipes: the filters open
+              fx.trailLow=tails.value("trailLow",1.f); fx.trailHigh=tails.value("trailHigh",0.f); fx.antiLow=tails.value("antiLow",1.f); fx.antiHigh=tails.value("antiHigh",0.f); }
+            if(f.size()>=6){ fx.antiPx=f[4]*w/(4.f*meta.at("recipe").value("bars",8.0)); fx.antiLevel=f[5]; }   // absent in recipes saved before the antitrail: none
             auto echo=meta.value("echo",forms::json::object());   // absent in recipes saved before the echo: none
             fx.echoPx=echo.value("beats",0.f)*w/(4.f*meta.at("recipe").value("bars",8.0)); fx.echoFeedback=echo.value("feedback",.5f); fx.echoMix=echo.value("mix",.5f); fx.echoLow=echo.value("low",1.f); fx.echoHigh=echo.value("high",0.f);
             auto perlin=meta.value("perlin",forms::json::object());

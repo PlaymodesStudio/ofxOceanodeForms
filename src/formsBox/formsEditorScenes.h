@@ -113,7 +113,7 @@ inline bool Editor::drawSceneHeader(Scene& s){
         saveAsError.clear();
         ImGui::OpenPopup("##sceneSaveAs");
     }
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Save this scene, with its edits, under a new name.\nThe original keeps its last saved version.");
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Save this scene, with its edits, under a new name. The new scene is the one loaded from then on:\nit is the one edited here and, if this scene was playing, the one that goes on playing.\nThe original keeps its last saved version.");
     if(ImGui::BeginPopup("##sceneSaveAs")){
         ImGui::TextUnformatted("New scene name (Enter to save)");
         if(ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -374,11 +374,16 @@ inline bool Editor::drawLayerStack(Scene& s, bool compact){
             }
             // ---- folded: the layer's effects before the sound (blur, trail, Perlin mask): this scene's,
             // saved with it (the Post-processing tab shows the ones of the scene on stage)
-            if(ImGui::CollapsingHeader(LayerFxValues::from(L.fx, i).any() ? "Effects (blur, trail, echo, mask)  (on)###fx" : "Effects (blur, trail, echo, mask)###fx")){
+            if(ImGui::CollapsingHeader(LayerFxValues::from(L.fx, i).any() ? "Effects (blur, mask, echo, trail, antitrail)  (on)###fx" : "Effects (blur, mask, echo, trail, antitrail)###fx")){
                 ImGui::TextDisabled("This scene's layer %d: saved with the scene.", i + 1);
                 ImGui::PushItemWidth(-(110 * zz));
                 changed |= drawLayerFxScene(L, i);
                 ImGui::PopItemWidth();
+            }
+            // ---- folded: the layer's own sound in this scene (reverb, stereo, EQ, partials)
+            if(ImGui::CollapsingHeader(LayerSoundValues::from(L.sound).any() ? "Sound (reverb, EQ, partials)  (set)###lsound" : "Sound (reverb, EQ, partials)###lsound")){
+                ImGui::TextDisabled("This scene's layer %d: saved with the scene; heard at once while it plays.", i + 1);
+                changed |= drawLayerSoundScene(L, i, perfF(s.performance, "reverbAmt", 0.1119f));
             }
         }
         // a click anywhere on the card selects its layer (its instruments are listed at the right)
@@ -618,6 +623,103 @@ inline void Editor::drawSceneInstrumentEditor(std::string ref){
     ImGui::EndChild();
 }
 
+// A scene layer's own sound (LayerDef::sound): on top of the sound engine's per-layer settings
+// (Output > Sound engine, every scene). Three columns: space | EQ | partials.
+inline bool Editor::drawLayerSoundScene(LayerDef& L, int layer, float sceneReverb){
+    LayerSoundValues v = LayerSoundValues::from(L.sound);
+    const LayerSoundValues before = v;
+    const float zz = z(), iw = -(68 * zz);
+    const ImVec4 hd(0.8f, 0.6f, 1.0f, 1);
+    auto tip = [](const char* t){ if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
+    // a slider that goes back to its default on a double-click
+    auto slider = [&](const char* label, float& x, float lo, float hi, const char* fmt, float def){
+        ImGui::SliderFloat(label, &x, lo, hi, fmt);
+        if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) x = def;
+    };
+    if(ImGui::BeginTable("##soundCols", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "SPACE"); ImGui::Separator();
+        {   // the layer's own reverb amount; until it is set, the scene's (shown, marked)
+            float r = v.reverbSend >= 0 ? v.reverbSend : sceneReverb;
+            if(ImGui::SliderFloat("Reverb##ls", &r, 0, 1, v.reverbSend >= 0 ? "%.3f" : "%.3f (scene's)")) v.reverbSend = ofClamp(r, 0, 1);
+            if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v.reverbSend = -1;
+            tip("This layer's own send to the general reverb: 0 = dry, 1 = all of it into the reverb. Once set, it is used as it is:\nthe scene's Reverb (Sound tab) and the engine's Reverb Mult and per-layer Reverb do not scale it, so they can be at zero.\nThe reverb itself is the general one: its length is Reverb Time in Output > Sound engine (at 0.1 s there is nothing to hear).\nNot set yet: the layer follows the scene's Reverb. Double-click: back to that.");
+        }
+        {   // the layer's own pan and spread; until set, the engine's per-layer values (shown, marked)
+            const SoundSettings* es = engineSound;
+            const float ePan = es && layer < (int)es->layers.size() ? es->layers[layer].pan : 0.0f, eSpread = es && layer < (int)es->layers.size() ? es->layers[layer].spread : 1.0f;
+            float p = v.pan >= -1 ? v.pan : ePan;
+            if(ImGui::SliderFloat("Pan##ls", &p, -1, 1, v.pan >= -1 ? "%+.2f" : "%+.2f (engine's)")) v.pan = ofClamp(p, -1, 1);
+            if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v.pan = -2;
+            tip("This layer's own place between left (-1) and right (+1). Once set here, the engine's per-layer Pan\n(Output > Sound engine) no longer touches this layer. Double-click: back to the engine's.");
+            float sp = v.spread >= 0 ? v.spread : eSpread;
+            if(ImGui::SliderFloat("Spread##ls", &sp, 0, 1, v.spread >= 0 ? "%.2f" : "%.2f (engine's)")) v.spread = ofClamp(sp, 0, 1);
+            if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v.spread = -1;
+            tip("How wide this layer's partials are spread in stereo: 0 = mono, 1 = the full field. Its own value,\nindependent of the engine's per-layer Spread. Double-click: back to the engine's.");
+        }
+        ImGui::PopItemWidth();
+
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "EQ"); ImGui::SameLine(); ImGui::TextDisabled("before the reverb"); ImGui::Separator();
+        slider("Low##ls", v.eqLow, -36, 18, "%+.1f dB", 0);
+        tip("Low shelf: the partials below about 100 Hz, fading out by 220 Hz. Double-click: 0.");
+        slider("Mid##ls", v.eqMid, -36, 18, "%+.1f dB", 0);
+        tip("A bell around Mid pitch, about an octave wide. Double-click: 0.");
+        slider("Mid pitch##ls", v.eqMidPitch, 24, 120, "MIDI %.0f", 72);
+        tip("The bell's centre as a MIDI note: 48 = 130 Hz, 60 = 260 Hz, 72 = 520 Hz, 84 = 1 kHz, 96 = 2 kHz");
+        slider("High##ls", v.eqHigh, -36, 18, "%+.1f dB", 0);
+        tip("High shelf: the partials above about 2.3 kHz, fading in from 1 kHz. Double-click: 0.");
+        slider("Low cut##ls", v.lowCut, 0, 127, v.lowCut > 0 ? "MIDI %.0f" : "off", 0);
+        tip("Silences this layer's partials below this note (fading over half an octave). 0: off.\n36 = 65 Hz, 48 = 130 Hz, 60 = 260 Hz.");
+        slider("High cut##ls", v.highCut, 12, 140, v.highCut < 140 ? "MIDI %.0f" : "off", 140);
+        tip("Silences this layer's partials above this note (fading over half an octave). 140: off.\n84 = 1 kHz, 96 = 2 kHz, 108 = 4 kHz.");
+        {   // the curve, MIDI 24..132
+            SoundLayer sl; sl = v.applyTo(sl);
+            float pts[55];
+            for(int i = 0; i < 55; i++) pts[i] = 20 * std::log10(std::max(1e-3f, layerEqGain(24 + i * 2.0f, sl)));
+            ImGui::PlotLines("##eqCurve", pts, 55, 0, nullptr, -36, 18, ImVec2(ImGui::CalcItemWidth(), 40 * zz));
+            tip("This layer's EQ from 33 Hz (left) to 16 kHz (right), -36 to +18 dB");
+        }
+        ImGui::PopItemWidth();
+
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "PARTIALS"); ImGui::Separator();
+        // the layer's own values, independent of the engine's (Output > Sound engine). One that was
+        // never set shows and uses the engine's value, marked; double-click: back to the engine's.
+        const SoundSettings eng = engineSound ? *engineSound : SoundSettings();
+        auto own = [&](const char* label, float& x, float lo, float hi, float engineValue, float unit, const char* fmtOwn, const char* fmtEngine){
+            float shown = (x >= 0 ? x : engineValue) * unit;
+            if(ImGui::SliderFloat(label, &shown, lo, hi, x >= 0 ? fmtOwn : fmtEngine)) x = ofClamp(shown, lo, hi) / unit;
+            if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) x = -1;
+        };
+        own("Detune##ls", v.detune, 0, 1, eng.detune, 1, "%.3f st", "%.3f st (engine's)");
+        tip("This layer's detune between its left and right partials, in semitones: 0 = none (a plain, still sound),\nmore = a wider beating. Its own value: the engine's Detune no longer touches this layer.\nDouble-click: back to the engine's.");
+        own("Amp lag##ls", v.lag, 0, 0.5f, eng.lag, 1, "%.3f s", "%.3f s (engine's)");
+        tip("How slowly this layer's partials follow the image, in seconds: 0 = at once, more = softer and blurred in time.\nDouble-click: back to the engine's.");
+        own("Loudness##ls", v.loudness, 0, 1, eng.loudnessBlend, 1, "%.2f", "%.2f (engine's)");
+        tip("The equal-loudness curve on this layer (it lifts the lows and the very highs): 0 = flat (every partial\nas bright as the image), 1 = the full curve. Double-click: back to the engine's.");
+        own("Stereo low##ls", v.spreadLow, 0, 127, eng.spreadLow, 1, "MIDI %.0f", "MIDI %.0f (engine's)");
+        tip("Below this note this layer's partials stay in the centre. Double-click: back to the engine's.");
+        own("Stereo high##ls", v.spreadHigh, 0, 127, eng.spreadHigh, 1, "MIDI %.0f", "MIDI %.0f (engine's)");
+        tip("From this note up this layer's partials are fully spread (how wide: Spread, left). Double-click: back to the engine's.");
+        own("Ducking##ls", v.duckDepth, 0, 1, eng.duckDepth, 1, "%.2f", "%.2f (engine's)");
+        tip("How deep the kick ducks this layer's low partials: 0 = never ducked, 1 = down to silence.\nOnly with \"Duck Full Image\" off in Output > Sound engine (on, the kick ducks the whole mix after the layers).\nDouble-click: back to the engine's.");
+        own("Attack##ls", v.attack, 0.2f, 30, eng.attack, 1000, "%.1f ms", "%.1f ms (engine's)");
+        tip("This layer's attack out of silence, in milliseconds. Only with Sharp attacks on. Double-click: back to the engine's.");
+        ImGui::TextDisabled("Volume: the layer's own row.");
+        ImGui::PopItemWidth();
+        ImGui::EndTable();
+    }
+    if(before.any() && ImGui::SmallButton("Back to the defaults##ls")) v = LayerSoundValues();
+    if(v == before) return false;
+    L.sound = v.toJson();
+    if(L.sound.empty()) L.sound = json();
+    return true;
+}
+
 // A scene layer's own effects (LayerDef::fx): the same controls as the Post-processing tab, on the
 // scene's values. The scene on stage shows them at once (the node's controls follow it).
 inline bool Editor::drawLayerFxScene(LayerDef& L, int layer){
@@ -628,43 +730,80 @@ inline bool Editor::drawLayerFxScene(LayerDef& L, int layer){
         if(ImGui::Checkbox("Layer effects on", &on)) *layerFxOn = on;
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("The master switch for every layer of every scene (saved with the patch; also in Post-processing)");
     }
-    ImGui::SliderFloat("H blur", &v.hBlur, 0, 60, "%.1f px");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blurs this layer horizontally (Gaussian sigma, px); the edges repeat, nothing comes from outside");
-    ImGui::SliderFloat("V blur", &v.vBlur, 0, 60, "%.1f px");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blurs this layer vertically (Gaussian sigma, px): the sound's partials smear into their neighbours.");
-    ImGui::SliderFloat("Trail", &v.trail, 0, 16, "%.2f beats");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("A tail behind what moves (to the right of it), fading like a reverb: its length in beats\n(whatever the layer's speed). At the header it sounds like a reverb.");
-    ImGui::SliderFloat("Trail level", &v.trailLevel, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("How bright the tail starts (1: as bright as what leaves it)");
-    ImGui::SeparatorText("Echo");
-    echoNoteCombo("Echo time", v.echo);
-    ImGui::SliderFloat("Echo beats", &v.echo, 0, 8, "%.3f beats");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("The same time, free (in beats): for times between the note values. 0: off.");
-    ImGui::SliderFloat("Echo feedback", &v.echoFeedback, 0, 0.95f, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Each repeat's level over the one before. 0: one repeat.");
-    ImGui::SliderFloat("Echo mix", &v.echoMix, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("The first repeat's level (1: as bright as the original). 0: no echo.");
-    ImGui::SliderFloat("Echo low-pass", &v.echoLow, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Fades the repeats' high pitches (the top of the picture) with a soft slope; each repeat is\nfiltered once more, so they get darker as they go. 1: open.");
-    ImGui::SliderFloat("Echo high-pass", &v.echoHigh, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Fades the repeats' low pitches (the bottom of the picture) with a soft slope; each repeat is\nfiltered once more, so they get thinner as they go. 0: open.");
-    ImGui::SeparatorText("Perlin mask");
-    ImGui::SliderFloat("Mask amount", &v.maskAmount, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Masks this whole layer, including its blur, trail and echo, before compositing and sonification. 0: off.");
-    ImGui::SliderFloat("Mask width", &v.maskWidth, 0.125f, 32, "%.3f beats");
-    ImGui::SliderFloat("Mask height", &v.maskHeight, 0.01f, 2, "%.3f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Noise cell height as a fraction of the layer height; independent of resolution.");
-    ImGui::SliderFloat("Mask contrast", &v.maskContrast, 0.1f, 8, "%.2f");
-    ImGui::SliderFloat("Mask threshold", &v.maskThreshold, 0, 1, "%.2f");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("0: soft Perlin mask. Above 0: cut the noise into open / closed regions.");
-    ImGui::SliderFloat("Mask blur", &v.maskBlur, 0, 60, "%.1f px");
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Gaussian blur after the threshold, applied only to the mask. 0: off.");
-    ImGui::Checkbox("Invert mask", &v.maskInvert);
-    ImGui::SliderInt("Mask seed", &v.maskSeed, 0, 65535);
-    ImGui::Checkbox("Animated", &v.maskAnimate);
-    if(v.maskAnimate){
-        ImGui::SliderFloat("Evolution speed", &v.maskSpeed, 0, 4, "%.3f / beat");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Perlin evolution per musical beat. Follows playback speed and pauses with the transport.");
+    // three columns, in the order the effects act: blur, mask, echo, and the trail last (under the blur)
+    const float zz = z(), iw = -(68 * zz);
+    const ImVec4 hd(0.8f, 0.6f, 1.0f, 1);
+    auto tip = [](const char* t){ if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
+    if(ImGui::BeginTable("##fxCols", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "1  BLUR"); ImGui::Separator();
+        ImGui::SliderFloat("H##blur", &v.hBlur, 0, 60, "%.1f px");
+        tip("Blurs this layer horizontally (Gaussian sigma, px); the edges repeat, nothing comes from outside");
+        ImGui::SliderFloat("V##blur", &v.vBlur, 0, 60, "%.1f px");
+        tip("Blurs this layer vertically (Gaussian sigma, px): the sound's partials smear into their neighbours.");
+        ImGui::Spacing();
+        ImGui::TextColored(hd, "4  TRAIL"); ImGui::SameLine(); ImGui::TextDisabled("last"); ImGui::Separator();
+        ImGui::SliderFloat("Length##trail", &v.trail, 0, 16, "%.2f beats");
+        tip("A tail behind what moves (to the right of it), fading like a reverb: its length in beats\n(whatever the layer's speed). At the header it sounds like a reverb.\nIt comes last: the echo's repeats have tails too.");
+        ImGui::SliderFloat("Level##trail", &v.trailLevel, 0, 1, "%.2f");
+        tip("How bright the tail starts (1: as bright as what leaves it)");
+        ImGui::SliderFloat("Low-pass##trail", &v.trailLow, 0, 1, "%.2f");
+        tip("Fades the tail's high pitches (the top of the picture) with a soft slope: there the tail is shorter and fainter,\nso the highs die away sooner, as in a reverb. 1: open.");
+        ImGui::SliderFloat("High-pass##trail", &v.trailHigh, 0, 1, "%.2f");
+        tip("Fades the tail's low pitches (the bottom of the picture) with a soft slope: there the tail is shorter and fainter. 0: open.");
+        ImGui::Spacing();
+        ImGui::TextColored(hd, "5  ANTITRAIL"); ImGui::Separator();
+        ImGui::SliderFloat("Length##anti", &v.anti, 0, 16, "%.2f beats");
+        tip("The trail's mirror: a tail to the LEFT of each thing, ahead of it, its length in beats.\nThe header meets it first: a sound swells in before it arrives (like a reverse reverb). 0: off.");
+        ImGui::SliderFloat("Level##anti", &v.antiLevel, 0, 1, "%.2f");
+        tip("How bright the tail is where it meets the thing (1: as bright as the thing)");
+        ImGui::SliderFloat("Low-pass##anti", &v.antiLow, 0, 1, "%.2f");
+        tip("Fades the tail's high pitches (the top of the picture) with a soft slope: there the tail is shorter and fainter,\nso the highs die away sooner, as in a reverb. 1: open.");
+        ImGui::SliderFloat("High-pass##anti", &v.antiHigh, 0, 1, "%.2f");
+        tip("Fades the tail's low pitches (the bottom of the picture) with a soft slope: there the tail is shorter and fainter. 0: open.");
+        ImGui::PopItemWidth();
+
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "2  PERLIN MASK"); ImGui::Separator();
+        ImGui::SliderFloat("Amount##mask", &v.maskAmount, 0, 1, "%.2f");
+        tip("Masks this layer after its blur and before its echo and trail: what the mask hides has no repeats and no tail,\nand what it leaves keeps them whole. Heard and seen. 0: off.");
+        ImGui::SliderFloat("Width##mask", &v.maskWidth, 0.125f, 32, "%.3f beats");
+        tip("Noise cell width, in beats");
+        ImGui::SliderFloat("Height##mask", &v.maskHeight, 0.01f, 2, "%.3f");
+        tip("Noise cell height as a fraction of the layer height; independent of resolution.");
+        ImGui::SliderFloat("Contrast##mask", &v.maskContrast, 0.1f, 8, "%.2f");
+        ImGui::SliderFloat("Threshold##mask", &v.maskThreshold, 0, 1, "%.2f");
+        tip("0: soft Perlin mask. Above 0: cut the noise into open / closed regions.");
+        ImGui::SliderFloat("Blur##mask", &v.maskBlur, 0, 60, "%.1f px");
+        tip("Gaussian blur after the threshold, applied only to the mask. 0: off.");
+        ImGui::SliderInt("Seed##mask", &v.maskSeed, 0, 65535);
+        ImGui::Checkbox("Invert##mask", &v.maskInvert);
+        ImGui::SameLine();
+        ImGui::Checkbox("Animated##mask", &v.maskAnimate);
+        if(v.maskAnimate){
+            ImGui::SliderFloat("Speed##mask", &v.maskSpeed, 0, 4, "%.3f / beat");
+            tip("Perlin evolution per musical beat. Follows the playback speed; goes on while paused when\n\"Effects go on while paused\" is ticked (Scroll tab).");
+        }
+        ImGui::PopItemWidth();
+
+        ImGui::TableNextColumn();
+        ImGui::PushItemWidth(iw);
+        ImGui::TextColored(hd, "3  ECHO"); ImGui::Separator();
+        echoNoteCombo("Time##echo", v.echo);
+        ImGui::SliderFloat("Beats##echo", &v.echo, 0, 8, "%.3f");
+        tip("The same time, free (in beats): for times between the note values. 0: off.");
+        ImGui::SliderFloat("Feedback##echo", &v.echoFeedback, 0, 0.95f, "%.2f");
+        tip("Each repeat's level over the one before. 0: one repeat.");
+        ImGui::SliderFloat("Mix##echo", &v.echoMix, 0, 1, "%.2f");
+        tip("The first repeat's level (1: as bright as the original). 0: no echo.");
+        ImGui::SliderFloat("Low-pass##echo", &v.echoLow, 0, 1, "%.2f");
+        tip("Fades the repeats' high pitches (the top of the picture) with a soft slope; each repeat is\nfiltered once more, so they get darker as they go. 1: open.");
+        ImGui::SliderFloat("High-pass##echo", &v.echoHigh, 0, 1, "%.2f");
+        tip("Fades the repeats' low pitches (the bottom of the picture) with a soft slope; each repeat is\nfiltered once more, so they get thinner as they go. 0: open.");
+        ImGui::PopItemWidth();
+        ImGui::EndTable();
     }
     if(before.any() && ImGui::SmallButton("No effects on this layer")) v = LayerFxValues::from(json(), layer);
     if(v == before) return false;

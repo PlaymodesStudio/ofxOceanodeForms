@@ -44,10 +44,10 @@ int main(int argc, char** argv){
         assert(hi > 0.6f && lo < -0.6f);
         assert(headerLfoValue(shape, 3.37, noise) == headerLfoValue(shape, 3.37, noise));
     }
-    // 3. sine, depth 0.5, 4 beats, header at the middle: headerPos = 960 + 480 sin(2 pi beat / 4); the
-    //    transport's place (headerPos + repeatPx - lfoPx) does not move
+    // 3. sine, depth 0.5, 4 beats, header at a quarter: the LFO only adds (0 .. 960 px to the right):
+    //    headerPos = 480 + 480 (1 + sin(2 pi beat / 4)); the transport's place (headerPos + repeatPx - lfoPx) does not move
     for(float dt : {1.f / 30, 1.f / 60, 1.f / 144}){
-        Header head; head.width = 1920; head.bars = 8; head.header = 0.5f; head.smooth = 0;
+        Header head; head.width = 1920; head.bars = 8; head.header = 0.25f; head.smooth = 0;
         double beat = 0;
         head.beatAt = [&](float, float x){ return beat + (x / head.width) * 32; };
         head.perf = {{"headerLfoDepth", 0.5}, {"headerLfoShape", 0}, {"headerLfoBeats", 4}};
@@ -57,13 +57,15 @@ int main(int argc, char** argv){
             head.step(f * dt, dt);
             if(f * dt < 30) continue;   // the header's own glide has settled
             float base = head.headerPos + head.repeatPx - head.lfoPx;
-            assert(std::fabs(base - 960) < 0.5f);
-            assert(std::fabs(head.lfoPx - 480 * std::sin(6.2831853 * beat / 4)) < 0.05f);
+            assert(std::fabs(base - 480) < 0.5f);
+            assert(head.lfoPx >= 0);
+            assert(std::fabs(head.lfoPx - 480 * (1 + std::sin(6.2831853 * beat / 4))) < 0.05f);
         }
     }
-    // 4. square, 1 beat, quarter-cycle phase offset; clipped at the view's edges with the header near the left
-    {
-        Header head; head.width = 1920; head.bars = 8; head.header = 0.1f; head.smooth = 0;
+    // 4. square, 1 beat, quarter-cycle phase offset: the header's own place, or depth to its right;
+    //    past the view's right edge it wraps around (0.8 x 1920 + 960 = 2496 -> 576)
+    for(float place : {0.1f, 0.8f}){
+        Header head; head.width = 1920; head.bars = 8; head.header = place; head.smooth = 0;
         double beat = 0;
         head.beatAt = [&](float, float x){ return beat + (x / head.width) * 32; };
         head.perf = {{"headerLfoDepth", 0.5}, {"headerLfoShape", 4}, {"headerLfoBeats", 1}, {"headerLfoPhase", 0.25}};
@@ -72,7 +74,8 @@ int main(int argc, char** argv){
             head.step(f / 60.0, 1.f / 60);
             if(f < 1800) continue;
             bool up = std::fmod(beat + 0.25, 1.0) < 0.5;
-            assert(std::fabs(head.headerPos - (up ? 192 + 480 : 0)) < 0.5f);   // 192 - 480 < 0: held at the left edge
+            assert(std::fabs(head.headerPos - (up ? std::fmod(place * 1920 + 960, 1920.f) : place * 1920)) < 0.5f);
+            assert(std::fabs((head.headerPos + head.repeatPx - head.lfoPx) - place * 1920) < 0.5f);   // the transport's place stays
             assert(head.headerPos >= 0 && head.headerPos <= 1919);
         }
     }

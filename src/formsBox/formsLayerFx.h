@@ -10,12 +10,18 @@
 //             trail to its right, fading exponentially (like a reverb's decay): a pixel shows the
 //             brightest of what passed through it, times decay^distance. Length in px (Forms Box
 //             gives it in beats, per layer); level: how bright the tail starts.
+//    Antitrail the trail's mirror: the same tail to the LEFT of each thing, ahead of it. The header
+//             meets it first, so a sound fades in before it arrives (a reverse reverb, a swell).
 //    Echo     repeats behind what moves, one every `echoPx` (Forms Box gives the time in beats,
 //             per layer, so the repeats fall on the beat grid): repeat k is the image k delays
 //             to the left, at mix * feedback^(k-1), each one on whole pixels from k itself (no
 //             drift). Low-pass / high-pass: a smooth vertical fade of the repeats (the top rows
 //             are the high pitches), applied once more on every repeat, as a filter in a delay's
 //             feedback loop. One pass.
+//    Mask     a Perlin noise mask over the layer, moving with the image.
+//  Order: H blur, V blur, mask, echo, trail, antitrail. The echo repeats what the mask left (a masked-out
+//  note has no repeats; the repeats are not masked again); the trail comes last, behind
+//  everything, the echo's repeats included.
 //  Nothing is read from outside the image: blurs repeat the edge pixel, the trail and the echo
 //  start at the left edge. The buffers hold premultiplied colour and alpha: every channel is treated alike.
 //  The trail is exact and cheap: log2(length) passes of "max(self, decay^s * neighbour at -s)"
@@ -34,6 +40,11 @@ struct LayerFxSettings {
     float hBlur = 0, vBlur = 0;     // sigma, px
     float trailPx = 0;              // px until the tail is down to 1/1000
     float trailLevel = 0.8f;        // 0..1
+    float antiPx = 0;               // the antitrail: the same tail to the LEFT of things (ahead of them), px until it is down to 1/1000
+    float antiLevel = 0.8f;         // 0..1
+    // the tails' low-pass (1: open) and high-pass (0: open), 0..1 of the height as the echo's: the
+    // filtered pitches get a shorter, fainter tail
+    float trailLow = 1, trailHigh = 0, antiLow = 1, antiHigh = 0;
     float echoPx = 0;               // px between repeats (0: off)
     float echoFeedback = 0.5f;      // each repeat's level over the one before, 0..0.95
     float echoMix = 0.5f;           // the first repeat's level, 0..1
@@ -43,7 +54,7 @@ struct LayerFxSettings {
     int maskSeed=1; bool maskInvert=false;
     // Musical coordinates: anchor beat at headerX, pixels per beat of this layer.
     float maskBeat=0, maskHeaderX=0, maskPixelsPerBeat=1, maskPhase=0;
-    bool any() const { return hBlur > 0.05f || vBlur > 0.05f || trailPx >= 1 || echoOn() || maskAmount > 0; }
+    bool any() const { return hBlur > 0.05f || vBlur > 0.05f || trailPx >= 1 || antiPx >= 1 || echoOn() || maskAmount > 0; }
 };
 
 // The shaders (also read by tests/test_layer_fx.cpp)
@@ -94,12 +105,25 @@ inline const char* layerFxTrailFrag(){ return R"(
 uniform sampler2D tex;
 uniform float stepPx;
 uniform float decay;   // decay per px, to the power stepPx
+uniform vec3 filt;     // low-pass, high-pass (0..1 of the height, from the bottom, as the echo's), on (0: no filter)
+uniform float height;
 out vec4 out_color;
+// the tail's filter, 0..1 for this row: where it is below 1 the tail is that much shorter (and
+// fainter, in the mix), so the filtered pitches die away sooner, like a reverb's damping
+float rowGain(){
+    if(filt.z < 0.5) return 1.0;
+    const float w = 0.35;
+    float v = 1.0 - gl_FragCoord.y / height;      // 0 at the bottom, 1 at the top
+    float lo = mix(-w, 1.0, filt.x), hi = mix(0.0, 1.0 + w, filt.y);
+    return (1.0 - smoothstep(lo, lo + w, v)) * smoothstep(hi - w, hi, v);
+}
 void main(){
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 c = texelFetch(tex, p, 0);
-    int x = p.x - int(stepPx);
-    if(x >= 0) c = max(c, decay * texelFetch(tex, ivec2(x, p.y), 0));
+    int x = p.x - int(stepPx);   // a negative step reads from the right (the antitrail)
+    float g = rowGain();
+    float d = g >= 1.0 ? decay : g < 0.002 ? 0.0 : pow(decay, 1.0 / g);
+    if(x >= 0 && x < textureSize(tex, 0).x) c = max(c, d * texelFetch(tex, ivec2(x, p.y), 0));
     out_color = c;
 }
 )"; }
@@ -110,11 +134,20 @@ inline const char* layerFxMixFrag(){ return R"(
 uniform sampler2D tex;     // the trail (max over distances, the pixel itself included)
 uniform sampler2D orig;
 uniform float level;
+uniform vec3 filt;     // as the trail pass: low-pass, high-pass, on
+uniform float height;
 out vec4 out_color;
 void main(){
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 o = texelFetch(orig, p, 0);
-    out_color = max(o, level * texelFetch(tex, p, 0));
+    float g = 1.0;
+    if(filt.z > 0.5){
+        const float w = 0.35;
+        float v = 1.0 - gl_FragCoord.y / height;
+        float lo = mix(-w, 1.0, filt.x), hi = mix(0.0, 1.0 + w, filt.y);
+        g = (1.0 - smoothstep(lo, lo + w, v)) * smoothstep(hi - w, hi, v);
+    }
+    out_color = max(o, level * g * texelFetch(tex, p, 0));
 }
 )"; }
 
@@ -239,31 +272,8 @@ public:
             pass(blur, *dst, [&]{ blur.setUniformTexture("tex", cur->getTexture(), 0); blur.setUniform2f("size", w, h); blur.setUniform2f("dir", 0, 1); blur.setUniform1f("sigma", s.vBlur); });
             cur = dst;
         }
-        if(s.trailPx >= 1){
-            // keep the input for the mix, then the doubling passes
-            alloc(c, w, h);
-            ofFbo* orig = cur;
-            if(cur != &f){ copy(*cur, c, w, h); orig = &c; }
-            float perPx = std::exp(-6.9078f / s.trailPx);   // 1/1000 at trailPx
-            int steps = (int)std::ceil(std::log2(std::max(2.0f, s.trailPx * 1.5f)));
-            ofFbo* src = cur;
-            for(int i = 0; i < steps; i++){
-                float st = (float)(1 << i);
-                ofFbo* dst = (src == &a) ? &b : &a;
-                pass(trail, *dst, [&]{ trail.setUniformTexture("tex", src->getTexture(), 0); trail.setUniform1f("stepPx", st); trail.setUniform1f("decay", std::pow(perPx, st)); });
-                src = dst;
-            }
-            ofFbo* dst = (src == &a) ? &b : &a;
-            pass(mix, *dst, [&]{ mix.setUniformTexture("tex", src->getTexture(), 0); mix.setUniformTexture("orig", orig->getTexture(), 1); mix.setUniform1f("level", ofClamp(s.trailLevel, 0, 1)); });
-            cur = dst;
-        }
-        if(s.echoOn()){
-            ofFbo* dst = other(cur);
-            pass(echo, *dst, [&]{ echo.setUniformTexture("tex", cur->getTexture(), 0); echo.setUniform1f("height", h); echo.setUniform1f("delayPx", s.echoPx);
-                echo.setUniform1f("feedback", ofClamp(s.echoFeedback, 0, 0.95f)); echo.setUniform1f("level", ofClamp(s.echoMix, 0, 1));
-                echo.setUniform2f("filt", ofClamp(s.echoLow, 0, 1), ofClamp(s.echoHigh, 0, 1)); });
-            cur = dst;
-        }
+        // the order: blurs, then the mask, then the echo (it repeats what the mask left), the trail last
+        // (over everything, the echo's repeats too)
         if(s.maskAmount > 0){
             ofFbo* dst=other(cur);
             bool soften=s.maskBlur>.05f;
@@ -287,6 +297,38 @@ public:
             }
             cur=dst;
         }
+        if(s.echoOn()){
+            ofFbo* dst = other(cur);
+            pass(echo, *dst, [&]{ echo.setUniformTexture("tex", cur->getTexture(), 0); echo.setUniform1f("height", h); echo.setUniform1f("delayPx", s.echoPx);
+                echo.setUniform1f("feedback", ofClamp(s.echoFeedback, 0, 0.95f)); echo.setUniform1f("level", ofClamp(s.echoMix, 0, 1));
+                echo.setUniform2f("filt", ofClamp(s.echoLow, 0, 1), ofClamp(s.echoHigh, 0, 1)); });
+            cur = dst;
+        }
+        // a tail of `px` at `level`, to the right of things (dir +1: the trail) or to their left (-1: the antitrail)
+        auto tail = [&](float px, float level, float dir, float low, float high){
+            low = ofClamp(low, 0, 1); high = ofClamp(high, 0, 1);
+            const float filtOn = (low < 1 || high > 0) ? 1.0f : 0.0f;
+            // keep the input for the mix, then the doubling passes
+            alloc(c, w, h);
+            ofFbo* orig = cur;
+            if(cur != &f){ copy(*cur, c, w, h); orig = &c; }
+            float perPx = std::exp(-6.9078f / px);   // 1/1000 at trailPx
+            int steps = (int)std::ceil(std::log2(std::max(2.0f, px * 1.5f)));
+            ofFbo* src = cur;
+            for(int i = 0; i < steps; i++){
+                float st = (float)(1 << i);
+                ofFbo* dst = (src == &a) ? &b : &a;
+                pass(trail, *dst, [&]{ trail.setUniformTexture("tex", src->getTexture(), 0); trail.setUniform1f("stepPx", dir * st); trail.setUniform1f("decay", std::pow(perPx, st));
+                    trail.setUniform3f("filt", low, high, filtOn); trail.setUniform1f("height", h); });
+                src = dst;
+            }
+            ofFbo* dst = (src == &a) ? &b : &a;
+            pass(mix, *dst, [&]{ mix.setUniformTexture("tex", src->getTexture(), 0); mix.setUniformTexture("orig", orig->getTexture(), 1); mix.setUniform1f("level", ofClamp(level, 0, 1));
+                mix.setUniform3f("filt", low, high, filtOn); mix.setUniform1f("height", h); });
+            cur = dst;
+        };
+        if(s.trailPx >= 1) tail(s.trailPx, s.trailLevel, 1, s.trailLow, s.trailHigh);
+        if(s.antiPx >= 1) tail(s.antiPx, s.antiLevel, -1, s.antiLow, s.antiHigh);
         if(cur != &f) copy(*cur, f, w, h);
         ofPopStyle();
     }

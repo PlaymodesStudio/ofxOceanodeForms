@@ -67,17 +67,28 @@ inline const std::vector<PerfParam>& perfParams(){
         // scroll speed modulation (Transport)
         {"phasorSpeedMod", "Speed modulation", "Speed", 'f', 0, 1, 0, 0, false},
         {"phasorModChance", "Modulation chance", "Speed", 'f', 0, 1, 0.6642, 0, false},
-        {"PhasorMinSpeed", "Min speed", "Speed", 'f', -1, 1, -0.1135, 0, false},
-        {"PhasorMaxSpeed", "Max speed", "Speed", 'f', 0, 1, 0.5075, 0, false},
+        {"PhasorMinSpeed", "Min speed", "Speed", 'f', -32, 32, -0.1135, 0, false},
+        {"PhasorMaxSpeed", "Max speed", "Speed", 'f', -32, 32, 0.5075, 0, false},
+        {"phasorModShape", "Modulator shape", "Speed", 'i', 0, 6, 0, 0, false},
+        {"phasorModBeats", "Modulator period (beats)", "Speed", 'f', 0.25f, 256, 16, 0, false},
+        {"phasorModRate", "Wander rate x", "Speed", 'f', 0.05f, 8, 1, 0, false},
+        {"phasorModEvery", "Chance drawn every (s)", "Speed", 'f', 0.25f, 60, 6, 0, false},
         // image: strobe gate, tremolo, header jumps, beat repeat (Header)
         {"gateChance", "Gate chance", "Gate", 'f', 0, 1, 0, 0, false},
         {"gateMults", "Gate rates", "Gate", 'v', 0, 16, J{0.0625}, 0, false},
+        {"gateSpan", "Gate span (bars)", "Gate", 'f', 0.25f, 16, 2, 0, false},
+        {"gateStart", "Gate start (in the span)", "Gate", 'f', 0, 1, 0.5, 0, false},
+        {"gatePW", "Gate pulse width", "Gate", 'f', 0.02f, 1, 0.25, 0, false},
         {"tremoloChance", "Tremolo chance", "Tremolo", 'f', 0, 1, 0, 0, false},
         {"tremoloMaxSpeed", "Tremolo max speed", "Tremolo", 'f', 1, 16, 16, 0, false},
         {"tremoloFloor", "Tremolo floor", "Tremolo", 'f', 0, 1, 0.3134, 0, false},
         {"HeaderModChance", "Header jump chance", "Header", 'f', 0, 1, 0, 0, false},
         {"headerMaxDiv", "Header jump max beats", "Header", 'f', 1, 16, 8, 0, false},
-        // the header LFO: a swing of the header around its place, on the beat (depth 0 = off)
+        // jumps on the beat (instead of the gliding jumps to a free place): when (beats, one picked each time) and by what step (beats)
+        {"headerJumpQuant", "Jumps on the beat", "Header", 'i', 0, 1, 0, 0, false},
+        {"headerJumpEvery", "Jump every (beats)", "Header", 'v', 0.0625f, 64, J{1, 2, 4}, 0, false},
+        {"headerJumpGrid", "Jump step (beats)", "Header", 'f', 0.0625f, 16, 1, 0, false},
+        // the header LFO: added to the header's place (always to its right), on the beat (depth 0 = off)
         {"headerLfoDepth", "LFO depth", "Header LFO", 'f', 0, 1, 0, 0, false},
         {"headerLfoShape", "LFO shape", "Header LFO", 'i', 0, 6, 0, 0, false},
         {"headerLfoBeats", "LFO period (beats)", "Header LFO", 'f', 0.125f, 64, 4, 0, false},

@@ -869,6 +869,14 @@ public:
         scenes.erase(from);
         scenes[to] = s;
         for(auto& e : setlist) if(e.scene == from) e.scene = to;
+        repointScene(from, to);
+        if(sceneRenamed) sceneRenamed(from, to);
+        saveSetlist();
+        return true;
+    }
+    // Everything that plays or waits as scene `from` (the manual scene, layer 1's plan, the images
+    // on stage, loading and kept for replays) now belongs to scene `to`. Not the setlist.
+    void repointScene(const std::string& from, const std::string& to){
         if(manualScene == from) manualScene = to;
         for(auto& pe : layer1Plan) if(pe.scene == from) pe.scene = to;
         auto renameImage = [&](const std::shared_ptr<Image>& im){ if(im && im->scene == from) im->scene = to; };
@@ -884,13 +892,16 @@ public:
         for(auto& [l, q] : replayAllX) for(auto& im : q) renameImage(im);
         for(auto& [l, q] : replayX) for(auto& im : q) renameImage(im);
         if(previewSeedScene == from) previewSeedScene = to;
-        if(sceneRenamed) sceneRenamed(from, to);
-        saveSetlist();
-        return true;
     }
+    // Save As made scene `to` out of `from` and what played as `from` now plays as `to` (the
+    // player repoints its own images, as for a rename; the setlist and the lane keep `from`)
+    std::function<void(const std::string&, const std::string&)> sceneSavedAs;
 
     // Save As: the scene as it is now (unsaved edits included) becomes a new scene `to` in the same
-    // bank; `from` goes back to its saved file (never saved: it keeps the edits). Empty = done.
+    // bank; `from` goes back to its saved file (never saved: it keeps the edits). The new scene is
+    // the one loaded from here on: what was playing or waiting as `from` goes on as `to` (the
+    // stage keeps the edits; it does not fall back to `from`'s saved version), and with the setlist
+    // off `to` is the scene that plays next. The setlist's entries keep `from`. Empty = done.
     std::string saveSceneAs(const std::string& from, const std::string& to){
         if(!scenes.count(from)) return "the scene is gone";
         if(to.empty()) return "type a name";
@@ -900,8 +911,10 @@ public:
         if(fs::exists(scenePath(s))) return "the file " + scenePath(s).filename().string() + " already exists";
         scenes[to] = s;
         saveScene(s);
+        repointScene(from, to);
         if(fs::exists(scenePath(scenes[from]))) reloadScene(from);
-        note("saved '" + from + "' as '" + to + "'");
+        if(sceneSavedAs) sceneSavedAs(from, to);
+        note("saved '" + from + "' as '" + to + "' (now the loaded scene)");
         return "";
     }
 

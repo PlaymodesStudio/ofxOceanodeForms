@@ -184,8 +184,8 @@ inline std::string render(const json& manifest, const std::vector<Layer>& layers
             int id = 1000 + l.index;
             score.add(0, json::array({"/s_new", "FormsBank512", id, 1, 0, "ampbus", l.index * 512, "out", 100, "wetout", 106,
                 "duckbus", duckBus, "gain", snd.bankGain, "level", snd.layers[l.index].on ? snd.layers[l.index].level : 0.0f,
-                "lag", snd.lag, "detune", snd.detune, "bend", -snd.detune * .5f,
-                "send", std::clamp(f("reverbAmt", .1119f) * manifest.value("reverbMult", 1.0f) * snd.layers[l.index].reverb, 0.f, 1.f)}));
+                "lag", snd.layers[l.index].lag >= 0 ? snd.layers[l.index].lag : snd.lag, "detune", snd.layers[l.index].detune >= 0 ? snd.layers[l.index].detune : snd.detune, "bend", -(snd.layers[l.index].detune >= 0 ? snd.layers[l.index].detune : snd.detune) * .5f,
+                "send", snd.layers[l.index].reverbSend >= 0 ? std::clamp(snd.layers[l.index].reverbSend, 0.f, 1.f) : std::clamp(f("reverbAmt", .1119f) * manifest.value("reverbMult", 1.0f) * snd.layers[l.index].reverb, 0.f, 1.f)}));
         }
         json fx = json::array({"/s_new", "FormsFX", 950, 1, 0, "in", 100, "wetin", 106, "out", 102, "comp", f("Compressor", 0), "gain", f("SpectrumGain", 2)});
         auto fxSettings=manifest.value("fx",json::object());
@@ -218,7 +218,7 @@ inline std::string render(const json& manifest, const std::vector<Layer>& layers
                 int tr = trans.empty() ? 0 : trans[bar % trans.size()];
                 auto pitch = partialPitches(l.root, layout, tr, l.recipe.value("scaleNotes", std::vector<float>{}), f("scaleQuant", 0));
                 std::vector<float> gl, gr; partialGains(pitch, l.index, snd, gl, gr);
-                SoundSettings ds = snd; ds.duckDepth *= f("sideChain", 1);
+                SoundSettings ds = snd; ds.duckDepth = (snd.layers[l.index].duckDepth >= 0 ? snd.layers[l.index].duckDepth : snd.duckDepth) * f("sideChain", 1);
                 score.array(t, "/n_setn", 1000 + l.index, "pitch", pitch);
                 score.array(t, "/n_setn", 1000 + l.index, "gl", gl); score.array(t, "/n_setn", 1000 + l.index, "gr", gr);
                 score.array(t, "/n_setn", 1000 + l.index, "duckw", imageDuckWeights(pitch, ds));

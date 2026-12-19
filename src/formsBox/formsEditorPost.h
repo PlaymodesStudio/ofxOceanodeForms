@@ -28,6 +28,18 @@ struct PostControls {
     ofParameter<bool> fxOn;
     std::deque<ofParameter<float>> hBlur = std::deque<ofParameter<float>>(4), vBlur = std::deque<ofParameter<float>>(4), trailBeats = std::deque<ofParameter<float>>(4), trailLevel = std::deque<ofParameter<float>>(4);
     std::deque<ofParameter<float>> echoBeats = std::deque<ofParameter<float>>(4), echoFeedback = std::deque<ofParameter<float>>(4), echoMix = std::deque<ofParameter<float>>(4), echoLow = std::deque<ofParameter<float>>(4), echoHigh = std::deque<ofParameter<float>>(4);
+    std::deque<ofParameter<float>> antiBeats = std::deque<ofParameter<float>>(4), antiLevel = std::deque<ofParameter<float>>(4);
+    std::deque<ofParameter<float>> trailLow = std::deque<ofParameter<float>>(4), trailHigh = std::deque<ofParameter<float>>(4), antiLow = std::deque<ofParameter<float>>(4), antiHigh = std::deque<ofParameter<float>>(4);
+    void setupAntiLayer(ControlRegistry& reg, int l){
+        std::string n = "L" + ofToString(l + 1) + " Antitrail";
+        antiBeats[l].set(n, 0, 0, 16); antiLevel[l].set(n + " Level", 0.8f, 0, 1);
+        reg.reg(antiBeats[l]); reg.reg(antiLevel[l]);
+        // the tails' filters (the trail's too)
+        std::string t = "L" + ofToString(l + 1) + " Trail";
+        trailLow[l].set(t + " Lowpass", 1, 0, 1); trailHigh[l].set(t + " Highpass", 0, 0, 1);
+        antiLow[l].set(n + " Lowpass", 1, 0, 1); antiHigh[l].set(n + " Highpass", 0, 0, 1);
+        for(auto* p : {&trailLow[l], &trailHigh[l], &antiLow[l], &antiHigh[l]}) reg.reg(*p);
+    }
     void setupEchoLayer(ControlRegistry& reg, int l){
         std::string n = "L" + ofToString(l + 1) + " Echo";
         echoBeats[l].set(n, 0, 0, 8); echoFeedback[l].set(n + " Feedback", 0.5f, 0, 0.95f); echoMix[l].set(n + " Mix", 0.5f, 0, 1);
@@ -93,7 +105,7 @@ struct PostControls {
             trailBeats[l].set(n + "Trail", 0, 0, 16);
             trailLevel[l].set(n + "Trail Level", 0.8f, 0, 1);
             for(auto* p : {&hBlur[l], &vBlur[l], &trailBeats[l], &trailLevel[l]}) reg.reg(*p);
-            setupEchoLayer(reg, l);
+            setupEchoLayer(reg, l); setupAntiLayer(reg, l);
             setupMaskLayer(reg,l);
         }
         for(auto* p : {&enabled, &stretch, &useOpacity, &line, &paper, &featherExport}) reg.reg(*p);
@@ -107,13 +119,15 @@ struct PostControls {
         int old=FX_LAYERS; if(count<=(size_t)old) return;
         maskAmount.resize(count);maskWidth.resize(count);maskHeight.resize(count);maskContrast.resize(count);maskThreshold.resize(count);maskSpeed.resize(count);maskBlur.resize(count);maskSeed.resize(count);maskInvert.resize(count);maskAnimate.resize(count);
         hBlur.resize(count); vBlur.resize(count); trailBeats.resize(count); trailLevel.resize(count); FX_LAYERS=(int)count;
+        antiBeats.resize(count); antiLevel.resize(count);
+        trailLow.resize(count); trailHigh.resize(count); antiLow.resize(count); antiHigh.resize(count);
         echoBeats.resize(count); echoFeedback.resize(count); echoMix.resize(count); echoLow.resize(count); echoHigh.resize(count);
         for(int l=old;l<FX_LAYERS;++l){
             std::string n="L"+ofToString(l+1)+" ";
             hBlur[l].set(n+"H Blur",0,0,60); vBlur[l].set(n+"V Blur",0,0,60);
             trailBeats[l].set(n+"Trail",0,0,16); trailLevel[l].set(n+"Trail Level",.8f,0,1);
             for(auto* p:{&hBlur[l],&vBlur[l],&trailBeats[l],&trailLevel[l]}) reg.reg(*p);
-            setupEchoLayer(reg, l);
+            setupEchoLayer(reg, l); setupAntiLayer(reg, l);
             setupMaskLayer(reg,l);
         }
     }
@@ -133,6 +147,8 @@ struct PostControls {
     LayerFxValues fxValues(int l) const {
         LayerFxValues v;
         v.hBlur = hBlur[l]; v.vBlur = vBlur[l]; v.trail = trailBeats[l]; v.trailLevel = trailLevel[l];
+        v.anti = antiBeats[l]; v.antiLevel = antiLevel[l];
+        v.trailLow = trailLow[l]; v.trailHigh = trailHigh[l]; v.antiLow = antiLow[l]; v.antiHigh = antiHigh[l];
         v.echo = echoBeats[l]; v.echoFeedback = echoFeedback[l]; v.echoMix = echoMix[l]; v.echoLow = echoLow[l]; v.echoHigh = echoHigh[l];
         v.maskAmount = maskAmount[l]; v.maskWidth = maskWidth[l]; v.maskHeight = maskHeight[l]; v.maskContrast = maskContrast[l];
         v.maskThreshold = maskThreshold[l]; v.maskBlur = maskBlur[l]; v.maskSpeed = maskSpeed[l];
@@ -142,6 +158,8 @@ struct PostControls {
     void setFxValues(int l, const LayerFxValues& v){
         auto setf = [](ofParameter<float>& p, float x){ if(p.get() != x) p = x; };
         setf(hBlur[l], v.hBlur); setf(vBlur[l], v.vBlur); setf(trailBeats[l], v.trail); setf(trailLevel[l], v.trailLevel);
+        setf(antiBeats[l], v.anti); setf(antiLevel[l], v.antiLevel);
+        setf(trailLow[l], v.trailLow); setf(trailHigh[l], v.trailHigh); setf(antiLow[l], v.antiLow); setf(antiHigh[l], v.antiHigh);
         setf(echoBeats[l], v.echo); setf(echoFeedback[l], v.echoFeedback); setf(echoMix[l], v.echoMix); setf(echoLow[l], v.echoLow); setf(echoHigh[l], v.echoHigh);
         setf(maskAmount[l], v.maskAmount); setf(maskWidth[l], v.maskWidth); setf(maskHeight[l], v.maskHeight); setf(maskContrast[l], v.maskContrast);
         setf(maskThreshold[l], v.maskThreshold); setf(maskBlur[l], v.maskBlur); setf(maskSpeed[l], v.maskSpeed);
@@ -149,7 +167,7 @@ struct PostControls {
         if(maskInvert[l].get() != v.maskInvert) maskInvert[l] = v.maskInvert;
         if(maskAnimate[l].get() != v.maskAnimate) maskAnimate[l] = v.maskAnimate;
     }
-    bool anyFx(int l) const { return fxOn && (hBlur[l] > 0.05f || vBlur[l] > 0.05f || trailBeats[l] > 0.01f || (echoBeats[l] > 0.01f && echoMix[l] > 0) || maskAmount[l] > 0); }
+    bool anyFx(int l) const { return fxOn && (hBlur[l] > 0.05f || vBlur[l] > 0.05f || trailBeats[l] > 0.01f || antiBeats[l] > 0.01f || (echoBeats[l] > 0.01f && echoMix[l] > 0) || maskAmount[l] > 0); }
 
     void apply(Post& p) const {
         p.enabled = enabled; p.stretch = stretch; p.stretchBlend = stretchBlend; p.useOpacity = useOpacity;
@@ -169,45 +187,81 @@ struct PostControls {
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("For every layer (also in Post-processing)");
         }
         if(effectPreset && drawEffectPreset)drawEffectPreset(L);
-        reg.slider(hBlur[L], "%.1f px", "H blur");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blurs this layer horizontally (Gaussian sigma, px); the edges repeat, nothing comes from outside");
-        reg.slider(vBlur[L], "%.1f px", "V blur");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blurs this layer vertically (Gaussian sigma, px): the sound's partials smear into their neighbours.\nNothing comes from or goes past the image's top and bottom.");
-        reg.slider(trailBeats[L], "%.2f beats", "Trail");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("A tail behind what moves (to the right of it), fading like a reverb: its length in beats\n(whatever the layer's speed). At the header it sounds like a reverb.");
-        reg.slider(trailLevel[L], "%.2f", "Trail level");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("How bright the tail starts (1: as bright as what leaves it)");
-        ImGui::SeparatorText("Echo");
-        { float b = echoBeats[L]; if(echoNoteCombo("Echo time", b)) echoBeats[L] = b; }
-        reg.slider(echoBeats[L], "%.3f beats", "Echo beats");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The same time, free (in beats): for times between the note values, the node or a timeline. 0: off.");
-        reg.slider(echoFeedback[L], "%.2f", "Echo feedback");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Each repeat's level over the one before. 0: one repeat.");
-        reg.slider(echoMix[L], "%.2f", "Echo mix");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The first repeat's level (1: as bright as the original). 0: no echo.");
-        reg.slider(echoLow[L], "%.2f", "Echo low-pass");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Fades the repeats' high pitches (the top of the picture) with a soft slope; each repeat is\nfiltered once more, so they get darker as they go. 1: open.");
-        reg.slider(echoHigh[L], "%.2f", "Echo high-pass");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Fades the repeats' low pitches (the bottom of the picture) with a soft slope; each repeat is\nfiltered once more, so they get thinner as they go. 0: open.");
-        ImGui::SeparatorText("Perlin mask");
-        reg.slider(maskAmount[L],"%.2f","Mask amount");
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Masks this whole layer, including its blur, trail and echo, before compositing and sonification. 0: off.");
-        reg.slider(maskWidth[L],"%.3f beats","Mask width");
-        reg.slider(maskHeight[L],"%.3f","Mask height");
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Noise cell height as a fraction of the layer height; independent of resolution.");
-        reg.slider(maskContrast[L],"%.2f","Mask contrast");
-        reg.slider(maskThreshold[L],"%.2f","Mask threshold");
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("0: soft Perlin mask. Above 0: cut the noise into open / closed regions.");
-        reg.slider(maskBlur[L],"%.1f px","Mask blur");
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Gaussian blur after the threshold, applied only to the mask. Softens its edges without smearing the layer's image. 0: off.");
-        reg.check(maskInvert[L],"Invert mask");
-        reg.slider(maskSeed[L],"Mask seed");
-        reg.check(maskAnimate[L],"Animated");
-        if(maskAnimate[L]){
-            reg.slider(maskSpeed[L],"%.3f / beat","Evolution speed");
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("Perlin evolution per musical beat. Follows playback speed and pauses with the transport.");
-        }
+        // three columns, in the order the effects act: blur, mask, echo, and the trail last (under the blur)
+        const float zz = ofxOceanodeShared::getZoomLevel(), iw = -(68 * zz);
+        const ImVec4 hd(0.8f, 0.6f, 1.0f, 1);
+        auto tip = [](const char* t){ if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
+        if(ImGui::BeginTable("##fxCols", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
+            ImGui::TableNextColumn();
+            ImGui::PushItemWidth(iw);
+            ImGui::TextColored(hd, "1  BLUR"); ImGui::Separator();
+            reg.slider(hBlur[L], "%.1f px", "H##blur");
+            tip("Blurs this layer horizontally (Gaussian sigma, px); the edges repeat, nothing comes from outside");
+            reg.slider(vBlur[L], "%.1f px", "V##blur");
+            tip("Blurs this layer vertically (Gaussian sigma, px): the sound's partials smear into their neighbours.\nNothing comes from or goes past the image's top and bottom.");
+            ImGui::Spacing();
+            ImGui::TextColored(hd, "4  TRAIL"); ImGui::SameLine(); ImGui::TextDisabled("last"); ImGui::Separator();
+            reg.slider(trailBeats[L], "%.2f beats", "Length##trail");
+            tip("A tail behind what moves (to the right of it), fading like a reverb: its length in beats\n(whatever the layer's speed). At the header it sounds like a reverb.\nIt comes last: the echo's repeats have tails too.");
+            reg.slider(trailLevel[L], "%.2f", "Level##trail");
+            tip("How bright the tail starts (1: as bright as what leaves it)");
+            reg.slider(trailLow[L], "%.2f", "Low-pass##trail");
+            tip("Fades the tail's high pitches (the top of the picture) with a soft slope: there the tail is shorter and fainter,\nso the highs die away sooner, as in a reverb. 1: open.");
+            reg.slider(trailHigh[L], "%.2f", "High-pass##trail");
+            tip("Fades the tail's low pitches (the bottom of the picture) with a soft slope: there the tail is shorter and fainter. 0: open.");
+            ImGui::Spacing();
+            ImGui::TextColored(hd, "5  ANTITRAIL"); ImGui::Separator();
+            reg.slider(antiBeats[L], "%.2f beats", "Length##anti");
+            tip("The trail's mirror: a tail to the LEFT of each thing, ahead of it, its length in beats.\nThe header meets it first: a sound swells in before it arrives (like a reverse reverb). 0: off.");
+            reg.slider(antiLevel[L], "%.2f", "Level##anti");
+            tip("How bright the tail is where it meets the thing (1: as bright as the thing)");
+            reg.slider(antiLow[L], "%.2f", "Low-pass##anti");
+            tip("Fades the tail's high pitches (the top of the picture) with a soft slope: there the tail is shorter and fainter,\nso the highs die away sooner, as in a reverb. 1: open.");
+            reg.slider(antiHigh[L], "%.2f", "High-pass##anti");
+            tip("Fades the tail's low pitches (the bottom of the picture) with a soft slope: there the tail is shorter and fainter. 0: open.");
+            ImGui::PopItemWidth();
 
+            ImGui::TableNextColumn();
+            ImGui::PushItemWidth(iw);
+            ImGui::TextColored(hd, "2  PERLIN MASK"); ImGui::Separator();
+            reg.slider(maskAmount[L], "%.2f", "Amount##mask");
+            tip("Masks this layer after its blur and before its echo and trail: what the mask hides has no repeats and no tail,\nand what it leaves keeps them whole. Heard and seen. 0: off.");
+            reg.slider(maskWidth[L], "%.3f beats", "Width##mask");
+            tip("Noise cell width, in beats");
+            reg.slider(maskHeight[L], "%.3f", "Height##mask");
+            tip("Noise cell height as a fraction of the layer height; independent of resolution.");
+            reg.slider(maskContrast[L], "%.2f", "Contrast##mask");
+            reg.slider(maskThreshold[L], "%.2f", "Threshold##mask");
+            tip("0: soft Perlin mask. Above 0: cut the noise into open / closed regions.");
+            reg.slider(maskBlur[L], "%.1f px", "Blur##mask");
+            tip("Gaussian blur after the threshold, applied only to the mask. Softens its edges without smearing the layer's image. 0: off.");
+            reg.slider(maskSeed[L], "Seed##mask");
+            reg.check(maskInvert[L], "Invert##mask");
+            ImGui::SameLine();
+            reg.check(maskAnimate[L], "Animated##mask");
+            if(maskAnimate[L]){
+                reg.slider(maskSpeed[L], "%.3f / beat", "Speed##mask");
+                tip("Perlin evolution per musical beat. Follows the playback speed; goes on while paused when\n\"Effects go on while paused\" is ticked (Stage > Scroll).");
+            }
+            ImGui::PopItemWidth();
+
+            ImGui::TableNextColumn();
+            ImGui::PushItemWidth(iw);
+            ImGui::TextColored(hd, "3  ECHO"); ImGui::Separator();
+            { float b = echoBeats[L]; if(echoNoteCombo("Time##echo", b)) echoBeats[L] = b; }
+            reg.slider(echoBeats[L], "%.3f", "Beats##echo");
+            tip("The same time, free (in beats): for times between the note values, the node or a timeline. 0: off.");
+            reg.slider(echoFeedback[L], "%.2f", "Feedback##echo");
+            tip("Each repeat's level over the one before. 0: one repeat.");
+            reg.slider(echoMix[L], "%.2f", "Mix##echo");
+            tip("The first repeat's level (1: as bright as the original). 0: no echo.");
+            reg.slider(echoLow[L], "%.2f", "Low-pass##echo");
+            tip("Fades the repeats' high pitches (the top of the picture) with a soft slope; each repeat is\nfiltered once more, so they get darker as they go. 1: open.");
+            reg.slider(echoHigh[L], "%.2f", "High-pass##echo");
+            tip("Fades the repeats' low pitches (the bottom of the picture) with a soft slope; each repeat is\nfiltered once more, so they get thinner as they go. 0: open.");
+            ImGui::PopItemWidth();
+            ImGui::EndTable();
+        }
     }
 
     void draw(ControlRegistry& reg, const Post& post){
@@ -218,8 +272,8 @@ struct PostControls {
         ImGui::TextDisabled("Left of the line: effects on each layer before the sound reads it (heard and seen). Right: the final image only.\n"
                             "Right-click a control to set its value, publish it to the node or add it to a timeline.");
         if(!post.ok && post.tried) ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "The shader did not compile: Output is the plain composite.");
-        if(!ImGui::BeginTable("##post", 4, ImGuiTableFlags_SizingStretchSame)) return;
-        ImGui::TableSetupColumn("pre", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        if(!ImGui::BeginTable("##post", 4, ImGuiTableFlags_SizingStretchProp)) return;
+        ImGui::TableSetupColumn("pre", ImGuiTableColumnFlags_WidthStretch, 2.2f);   // three columns of effects in it
         ImGui::TableSetupColumn("divider", ImGuiTableColumnFlags_WidthFixed, 34 * z);
         ImGui::TableSetupColumn("image", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("levels", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -241,7 +295,7 @@ struct PostControls {
         int L = ofClamp(fxLayer, 0, FX_LAYERS - 1);
         drawLayerFx(reg, L, false);
         if(ImGui::SmallButton("Same for every layer")){
-            for(int l = 0; l < FX_LAYERS; l++) if(l != L){ hBlur[l] = hBlur[L].get(); vBlur[l] = vBlur[L].get(); trailBeats[l] = trailBeats[L].get(); trailLevel[l] = trailLevel[L].get(); echoBeats[l] = echoBeats[L].get(); echoFeedback[l] = echoFeedback[L].get(); echoMix[l] = echoMix[L].get(); echoLow[l] = echoLow[L].get(); echoHigh[l] = echoHigh[L].get(); maskAmount[l]=maskAmount[L].get();maskWidth[l]=maskWidth[L].get();maskHeight[l]=maskHeight[L].get();maskContrast[l]=maskContrast[L].get();maskThreshold[l]=maskThreshold[L].get();maskBlur[l]=maskBlur[L].get();maskSpeed[l]=maskSpeed[L].get();maskSeed[l]=maskSeed[L].get();maskInvert[l]=maskInvert[L].get();maskAnimate[l]=maskAnimate[L].get(); }
+            for(int l = 0; l < FX_LAYERS; l++) if(l != L){ hBlur[l] = hBlur[L].get(); vBlur[l] = vBlur[L].get(); trailBeats[l] = trailBeats[L].get(); trailLevel[l] = trailLevel[L].get(); antiBeats[l] = antiBeats[L].get(); antiLevel[l] = antiLevel[L].get(); trailLow[l] = trailLow[L].get(); trailHigh[l] = trailHigh[L].get(); antiLow[l] = antiLow[L].get(); antiHigh[l] = antiHigh[L].get(); echoBeats[l] = echoBeats[L].get(); echoFeedback[l] = echoFeedback[L].get(); echoMix[l] = echoMix[L].get(); echoLow[l] = echoLow[L].get(); echoHigh[l] = echoHigh[L].get(); maskAmount[l]=maskAmount[L].get();maskWidth[l]=maskWidth[L].get();maskHeight[l]=maskHeight[L].get();maskContrast[l]=maskContrast[L].get();maskThreshold[l]=maskThreshold[L].get();maskBlur[l]=maskBlur[L].get();maskSpeed[l]=maskSpeed[L].get();maskSeed[l]=maskSeed[L].get();maskInvert[l]=maskInvert[L].get();maskAnimate[l]=maskAnimate[L].get(); }
         }
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Copies layer %d's blur, trail, echo and Perlin settings to the other layers", L + 1);
         ImGui::Spacing();
@@ -329,7 +383,7 @@ struct PostControls {
             prev = q;
         }
         ImGui::Dummy(ImVec2(w, h));
-        ImGui::TextDisabled("The header's line, the stretch left of it and\nits opacity: Stage > Header.");
+        ImGui::TextDisabled("The header's line and the stretch left of it:\nStage > Header. The opacity: Stage > Gate.");
         ImGui::PopItemWidth();
         ImGui::EndTable();
     }
@@ -361,8 +415,11 @@ struct PostControls {
         reg.combo(stretchBlend, {"Replace", "Add", "Lighten", "Screen", "Multiply", "Darken"}, "Stretch blend");
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blend the stretched header column with the scrolling image beneath it.\nReplace preserves the original pixel-stretch appearance. Visual only: does not change the sound.");
         ImGui::EndDisabled();
-        reg.check(useOpacity, "Repeat and gate darken the image");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The header's opacity (beat-repeat pulse, strobe gate, tremolo) darkens the picture.\nOff: they are only heard.");
+    }
+    // Stage > Gate, "every scene": the opacity on the picture
+    void drawOpacitySwitch(ControlRegistry& reg){
+        reg.check(useOpacity, "Opacity darkens the image");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The opacity (strobe gate, tremolo, the beat repeat's pulse) darkens the picture.\nOff: they are only heard.");
     }
 };
 

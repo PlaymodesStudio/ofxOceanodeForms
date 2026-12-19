@@ -5,7 +5,7 @@
 //  The Stage tab: everything about what is playing, on one screen and without scrolling. Left the
 //  output (the built-in player's view with its grids, the transport folded under it); right the
 //  scene under the header in six cards of the same size: Layers, Colour & harmony, Levels & stereo,
-//  Live faders, Movement, Kick; along the bottom the scene pads (setlist, scenes, snapshots).
+//  Live faders, Movement, Kick (history: now sub-tabs, with Header); along the bottom the scene pads (setlist, scenes, snapshots).
 //  Everything here acts at once, except the look card, which follows Immediate mode (now) or
 //  reaches the next images (off). Replaces the Play, Perform and Live tabs (their functions stay).
 //
@@ -98,6 +98,147 @@ inline bool Editor::drawKickSettings(Scene& s){
     return changed;
 }
 
+// Stage > Scroll: everything about how the image scrolls. Left: this scene's speed modulation
+// (every setting in view). Right: pause, speed, tempo for every scene (saved with the patch).
+inline bool Editor::drawScrollTab(Scene* sp){
+    bool changed = false;
+    float zz = z();
+    const float w = -(150 * zz);
+    const ImVec4 head(0.8f, 0.6f, 1.0f, 1);
+    auto title = [&](const char* t, const char* note){ ImGui::TextColored(head, "%s", t); if(note){ ImGui::SameLine(); ImGui::TextDisabled("%s", note); } ImGui::Separator(); };
+    auto tip = [](const char* t){ if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
+    if(!ImGui::BeginTable("##scrollCols", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) return false;
+    ImGui::TableNextColumn();
+    if(!sp) ImGui::TextDisabled("No scene yet.");
+    else {
+        Scene& s = *sp;
+        json full = completePerformance(s.performance);
+        if(full != s.performance) s.performance = full;
+        auto row = [&](const char* key, const char* help){
+            if(const PerfParam* p = PerformState::param(key)){ changed |= drawPerfParam(s, *p, w); if(help) tip(help); }
+        };
+        ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.5f, 1), "THIS SCENE: %s", s.name.c_str());
+        ImGui::TextDisabled("Saved with the scene; acts at once while it plays.");
+        title("SPEED MODULATION", "the scroll speeds up and slows down by itself");
+        row("phasorSpeedMod", "How much of the modulator reaches the speed (0 = steady scroll, 1 = all of it). It is added to Speed.");
+        row("PhasorMinSpeed", "The modulator's low end, added to Speed, from -32x to +32x (negative: slower, or backwards past -1).\nCtrl-click to type a value.");
+        row("PhasorMaxSpeed", "The modulator's high end, added to Speed, from -32x to +32x. Ctrl-click to type a value.");
+        ImGui::Spacing();
+        title("THE MODULATOR", "its shape and how fast it goes");
+        {
+            static const char* shapes[7] = {"Noise (a slow wander, as it always was)", "Sine", "Triangle", "Ramp up", "Ramp down", "Square", "Random steps"};
+            json& v = s.performance["phasorModShape"];
+            int shape = v.is_number() ? ofClamp((int)std::lround(v.get<float>()), 0, 6) : 0;
+            ImGui::SetNextItemWidth(w);
+            if(ImGui::BeginCombo("Shape", shapes[shape])){
+                for(int i = 0; i < 7; i++){ if(i == 1) ImGui::Separator(); if(ImGui::Selectable(shapes[i], i == shape)){ v = i; changed = true; } }
+                ImGui::EndCombo();
+            }
+            tip("What moves the speed between its low and high ends.\nNoise: an irregular wander (its pace: Wander rate). The others: a regular cycle on the tempo (its length: Period).");
+            if(shape == 0) row("phasorModRate", "How quickly the noise wanders between the two ends (1 = as it always was; 2 = twice as quickly)");
+            else {
+                static const struct { const char* name; float beats; } notes[] = {
+                    {"1/4 (a beat)", 1}, {"1/2", 2}, {"1 bar", 4}, {"2 bars", 8}, {"4 bars", 16}, {"8 bars", 32}, {"16 bars", 64}, {"32 bars", 128}, {"64 bars", 256}};
+                json& pv = s.performance["phasorModBeats"];
+                float beats = pv.is_number() ? pv.get<float>() : 16;
+                char freeName[32]; snprintf(freeName, sizeof(freeName), "%.3g beats", beats);
+                const char* shown = freeName;
+                for(auto& n : notes) if(std::fabs(n.beats - beats) < 0.002f) shown = n.name;
+                ImGui::SetNextItemWidth(w);
+                if(ImGui::BeginCombo("Period", shown)){
+                    for(auto& n : notes) if(ImGui::Selectable(n.name, shown == n.name)){ pv = n.beats; changed = true; }
+                    ImGui::EndCombo();
+                }
+                tip("One whole cycle lasts this long at the scene's tempo (beats of the tempo, not of the image:\nthe image itself is what speeds up and slows down). For another length: the row below.");
+                row("phasorModBeats", "The period in beats (16 = 4 bars). Ctrl-click to type a value.");
+                float pts[64];
+                for(int i = 0; i < 64; i++) pts[i] = (headerLfoValue(shape - 1, i / 32.0, nullptr) + 1) * 0.5f;
+                ImGui::SetNextItemWidth(w);
+                ImGui::PlotLines("##modShape", pts, 64, 0, nullptr, -0.05f, 1.05f, ImVec2(0, 34 * zz));
+                tip("Two cycles: the bottom is Min speed, the top is Max speed");
+            }
+        }
+        ImGui::Spacing();
+        title("ON AND OFF", "the modulation comes and goes");
+        row("phasorModChance", "How likely the modulation is to be on at each draw (0 = never, 1 = always on)");
+        row("phasorModEvery", "Seconds between two draws of the chance (the modulation fades in or out over half of this)");
+        ImGui::Spacing();
+        ImGui::TextDisabled("The scene's tempo: BPM, in Look & harmony.\nHow many bars each layer shows (its own pace): the Layers tab.");
+    }
+    ImGui::TableNextColumn();
+    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.5f, 1), "EVERY SCENE");
+    ImGui::SameLine(); savedWithPatchNote();
+    ImGui::TextDisabled("right-click a control: exact value, publish to the node, timeline");
+    title("PAUSE AND SPEED", nullptr);
+    ImGui::PushItemWidth(-(110 * zz));
+    if(drawScrollNode) drawScrollNode();
+    ImGui::PopItemWidth();
+    ImGui::Spacing();
+    ImGui::TextDisabled("Images longer or shorter for every scene: Bar multiplier / Bar add,\nin the left column (Every scene).");
+    ImGui::EndTable();
+    return changed;
+}
+
+// Stage > Gate: the opacity. Left and middle: this scene's strobe gate and tremolo (every setting
+// in view). Right: the switches for every scene (saved with the patch).
+inline bool Editor::drawGateTab(Scene* sp){
+    bool changed = false;
+    float zz = z();
+    const float w = -(150 * zz);
+    const ImVec4 head(0.8f, 0.6f, 1.0f, 1);
+    auto title = [&](const char* t, const char* note){ ImGui::TextColored(head, "%s", t); if(note){ ImGui::SameLine(); ImGui::TextDisabled("%s", note); } ImGui::Separator(); };
+    auto tip = [](const char* t){ if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
+    if(sp){ ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.5f, 1), "THIS SCENE: %s", sp->name.c_str()); ImGui::SameLine(); ImGui::TextDisabled("Saved with the scene; acts at once while it plays."); }
+    if(!ImGui::BeginTable("##gateCols", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) return false;
+    if(!sp){ ImGui::TableNextColumn(); ImGui::TextDisabled("No scene yet."); ImGui::TableNextColumn(); }
+    else {
+        Scene& s = *sp;
+        json full = completePerformance(s.performance);
+        if(full != s.performance) s.performance = full;
+        auto row = [&](const char* key, const char* help){
+            if(const PerfParam* p = PerformState::param(key)){ changed |= drawPerfParam(s, *p, w); if(help) tip(help); }
+        };
+        ImGui::TableNextColumn(); title("STROBE GATE", "the image flashes on the beat");
+        row("gateChance", "How likely each span is to strobe (0 = never, 1 = every span)");
+        row("gateSpan", "The length of a span, in bars. The chance is drawn once per span. (2, as it always was)");
+        row("gateStart", "Where in the span the strobe starts; it lasts to the span's end.\n0.5 = the second half (as it always was); 0 = the whole span; 0.75 = the last quarter.");
+        row("gateMults", "Flashes per beat, one picked at random each span (comma-separated).\n1 = a flash a beat, 2 = eighth notes, 4 = sixteenths, 0.25 = one a bar.");
+        row("gatePW", "The lit part of each flash: 0.25 = lit a quarter of the time (as it always was), 0.5 = half, 1 = no dark at all");
+        // one span, drawn: dark where the gate closes (with the first of the rates)
+        {
+            float span = 4 * std::max(0.25f, perfF(s.performance, "gateSpan", 2)), start = perfF(s.performance, "gateStart", 0.5f), pw = perfF(s.performance, "gatePW", 0.25f);
+            float rate = std::max(0.001f, perfV(s.performance, "gateMults", {4})[0]);
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            float W = std::max(40.0f, ImGui::GetContentRegionAvail().x - 8 * zz), H = 18 * zz;
+            auto* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p, ImVec2(p.x + W, p.y + H), IM_COL32(150, 165, 255, 255));
+            float x0 = start * span;
+            for(int k = 0; k < 4096; k++){
+                float a = x0 + (k + pw) / rate, b = x0 + (k + 1) / rate;
+                if(a >= span) break;
+                dl->AddRectFilled(ImVec2(p.x + a / span * W, p.y), ImVec2(p.x + std::min(b, span) / span * W, p.y + H), IM_COL32(14, 14, 18, 255));
+            }
+            for(float bar = 4; bar < span; bar += 4) dl->AddLine(ImVec2(p.x + bar / span * W, p.y), ImVec2(p.x + bar / span * W, p.y + H), IM_COL32(255, 200, 80, 200));
+            ImGui::Dummy(ImVec2(W, H));
+            tip("One span when the gate acts: light = the image shows, dark = black. Orange lines: bar lines.");
+        }
+        ImGui::TableNextColumn(); title("TREMOLO", "the opacity wobbles");
+        row("tremoloChance", "Every 4 bars the opacity may start to wobble (it fades in and out over about a bar).\nThis is how likely each 4-bar span is to wobble. Needs \"Tremolo on\" (right).");
+        row("tremoloMaxSpeed", "The fastest wobble, in wobbles per bar (the rate wanders between 1 and this)");
+        row("tremoloFloor", "How dark the wobble's troughs get: 0 = down to black, 1 = no wobble at all");
+    }
+    ImGui::TableNextColumn();
+    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.5f, 1), "EVERY SCENE");
+    ImGui::SameLine(); savedWithPatchNote();
+    ImGui::Separator();
+    ImGui::PushItemWidth(-(110 * zz));
+    if(drawGateNode) drawGateNode();
+    ImGui::PopItemWidth();
+    ImGui::TextDisabled("The beat repeat's own pulse: the Header tab.");
+    ImGui::EndTable();
+    return changed;
+}
+
 // Stage > Header: everything about the header in one place. Top: what this scene makes the header
 // do (saved with the scene, every setting in view: none hidden at its default). Bottom: where the
 // header is, how it looks and what it does to the image, for every scene (saved with the patch).
@@ -119,11 +260,11 @@ inline bool Editor::drawHeaderTab(Scene* sp){
             if(const PerfParam* p = PerformState::param(key)){ changed |= drawPerfParam(s, *p, w); if(help) tip(help); }
         };
         ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.5f, 1), "THIS SCENE: %s", s.name.c_str());
-        ImGui::SameLine(); ImGui::TextDisabled("what the header does by itself. Saved with the scene; acts at once while it plays. Chances: 0 = never, 1 = always.");
-        if(ImGui::BeginTable("##hdrScene", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
+        ImGui::TextDisabled("What the header does by itself. Saved with the scene; acts at once while it plays. Chances: 0 = never, 1 = always.");
+        if(ImGui::BeginTable("##hdrScene", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
             // ---- LFO
-            ImGui::TableNextColumn(); title("LFO", "a swing around its place");
-            row("headerLfoDepth", "How far the header swings, as a part of the view's width (0 = no LFO; 1 = from edge to edge).\nIt swings around the header's place and stops at the view's edges.");
+            ImGui::TableNextColumn(); title("LFO", "added to its place");
+            row("headerLfoDepth", "How far the LFO pushes the header, as a part of the view's width (0 = no LFO; 1 = a whole view).\nAlways added: the header moves between its own place and this far to its right.\nPast the view's right edge it comes back in from the left (it wraps around the page).");
             {
                 json& v = s.performance["headerLfoShape"];
                 int shape = v.is_number() ? ofClamp((int)std::lround(v.get<float>()), 0, kHeaderLfoShapes - 1) : 0;
@@ -157,19 +298,11 @@ inline bool Editor::drawHeaderTab(Scene* sp){
                 float pts[64];
                 std::function<float(float, float)> noNoise = [](float x, float){ return 0.5f + 0.25f * std::sin(x * 5.1f) + 0.2f * std::sin(x * 13.7f + 1); };
                 float ph0 = s.performance["headerLfoPhase"].is_number() ? s.performance["headerLfoPhase"].get<float>() : 0;
-                for(int i = 0; i < 64; i++) pts[i] = headerLfoValue(shape, i / 32.0 + ph0, noNoise);
+                for(int i = 0; i < 64; i++) pts[i] = (headerLfoValue(shape, i / 32.0 + ph0, noNoise) + 1) * 0.5f;   // 0 = the header's place, 1 = the depth
                 ImGui::SetNextItemWidth(w);
-                ImGui::PlotLines("##lfoShape", pts, 64, 0, nullptr, -1.1f, 1.1f, ImVec2(0, 34 * zz));
+                ImGui::PlotLines("##lfoShape", pts, 64, 0, nullptr, -0.05f, 1.05f, ImVec2(0, 34 * zz));
+                tip("Two cycles: the bottom is the header's own place, the top is the depth to its right");
             }
-            // ---- jumps
-            ImGui::TableNextColumn(); title("RANDOM JUMPS", "to anywhere in the view");
-            row("HeaderModChance", "Every few beats the header may jump to a random place across the view and stay there until the next draw.\nThis is how likely each draw is to send it away (0: it stays where Header says).");
-            row("headerMaxDiv", "The longest time between two draws, in beats (each draw waits a random time from 1 beat to this)");
-            ImGui::TextDisabled("The glide between places: Smooth, below.");
-            ImGui::Spacing();
-            title("STROBE GATE", "opacity");
-            row("gateChance", "In the second half of every 2 bars the image may strobe (on a quarter of the time, dark the rest).\nThis is how likely each 2-bar span is to strobe.");
-            row("gateMults", "Flashes per beat, one picked at random each time (comma-separated; 1 = one flash a beat, 4 = sixteenth notes, 0.25 = one a bar)");
             // ---- repeat
             ImGui::TableNextColumn(); title("BEAT REPEAT", "the header steps back");
             row("repeatChance", "The beat repeat: the header steps back again and again, so a slice of the image is heard and seen several times.\nThis is how likely a repeat is to start, drawn twice per image (once in each half).");
@@ -177,11 +310,36 @@ inline bool Editor::drawHeaderTab(Scene* sp){
             row("repeatMults", "The slice's length in eighth notes, one picked at random each half image (comma-separated).\n1 = an eighth, 2 = a quarter (a beat), 0.5 = a sixteenth, 1.5 = a dotted eighth, 0.66 = an eighth triplet.");
             row("repeatNum", "How many steps back before it returns to where it was (4: the slice, then 1, 2 and 3 slices earlier, and again)");
             row("repeatPW", "The part of each slice that is lit and heard; the rest is dark and silent (1 = no gap, 0.75 = a short breath)");
-            // ---- tremolo
-            ImGui::TableNextColumn(); title("TREMOLO", "opacity");
-            row("tremoloChance", "Every 4 bars the opacity may start to wobble (it fades in and out over about a bar).\nThis is how likely each 4-bar span is to wobble. Needs \"Tremolo on\", below.");
-            row("tremoloMaxSpeed", "The fastest wobble, in wobbles per bar (the rate wanders between 1 and this)");
-            row("tremoloFloor", "How dark the wobble's troughs get: 0 = down to black, 1 = no wobble at all");
+            // ---- jumps
+            ImGui::TableNextColumn(); title("RANDOM JUMPS", "to anywhere in the view");
+            row("HeaderModChance", "How likely the header is to jump away at each draw (0: it stays where Header says).\nGliding (below unticked): it glides to a random place and stays until the next draw.\nOn the beat: it jumps at once, and goes back to its place at a draw that says no.");
+            {
+                json& q = s.performance["headerJumpQuant"];
+                bool on = q.is_number() && q.get<float>() > 0.5f;
+                if(ImGui::Checkbox("On the beat", &on)){ q = on ? 1 : 0; changed = true; }
+                tip("Unticked: the jumps as they always were (any place, any moment within the limit below, with a glide).\n"
+                    "Ticked: the header jumps at once, at moments on the beat, by whole steps of a note value from its place:\n"
+                    "what it plays there is still on the beat of the music.");
+                if(on){
+                    row("headerJumpEvery", "The time between two draws, in beats, one picked at random each time (comma-separated).\n1 = every beat, 0.5 = every eighth, 4 = every bar. The draws fall on that grid of the music.");
+                    json& g = s.performance["headerJumpGrid"];
+                    float beats = g.is_number() ? g.get<float>() : 1;
+                    static const struct { const char* name; float beats; } steps[] = {
+                        {"1/16", 0.25f}, {"1/8", 0.5f}, {"1/8 dotted", 0.75f}, {"1/4 (a beat)", 1}, {"1/2", 2}, {"1 bar", 4}, {"2 bars", 8}};
+                    char freeName[32]; snprintf(freeName, sizeof(freeName), "%.3g beats", beats);
+                    const char* shown = freeName;
+                    for(auto& n : steps) if(std::fabs(n.beats - beats) < 0.002f) shown = n.name;
+                    ImGui::SetNextItemWidth(w);
+                    if(ImGui::BeginCombo("Step", shown)){
+                        for(auto& n : steps) if(ImGui::Selectable(n.name, shown == n.name)){ g = n.beats; changed = true; }
+                        ImGui::EndCombo();
+                    }
+                    tip("The places it can jump to: its own place plus or minus whole steps of this note value, anywhere in the view.\n1 bar: it only lands a whole number of bars away.");
+                }else{
+                    row("headerMaxDiv", "The longest time between two draws, in beats (each draw waits a random time from 1 beat to this)");
+                    ImGui::TextDisabled("The glide between places: Smooth, below.");
+                }
+            }
             ImGui::EndTable();
         }
     }
@@ -203,6 +361,7 @@ inline bool Editor::drawHeaderTab(Scene* sp){
         ImGui::TableNextColumn(); title("THE IMAGE AT THE HEADER", nullptr);
         ImGui::PushItemWidth(-(100 * zz));
         if(drawHeaderImage) drawHeaderImage();
+        ImGui::TextDisabled("Strobe gate, tremolo, opacity: the Gate tab.\nPause and speed: the Scroll tab.");
         ImGui::PopItemWidth();
         ImGui::EndTable();
     }
@@ -213,15 +372,12 @@ inline bool Editor::drawHeaderTab(Scene* sp){
 inline bool Editor::drawSceneSound(Scene& s, bool columns){
     bool changed = false;
     static const std::vector<std::string> levels{"SpectrumGain", "sideChain", "reverbAmt", "Compressor", "scaleQuant", "LRDryWet", "LRTh", "LRHardness", "LRNoiseAmt"}, levelsMore{"LRStepBars", "LRprobSteps[]", "LRSmotthMs"};
-    // the header's own settings (jumps, repeat, gate, tremolo, LFO) are in Stage > Header
-    static const std::vector<std::string> move{"phasorSpeedMod", "phasorModChance", "PhasorMinSpeed", "PhasorMaxSpeed"}, moveMore{};
+    // scroll speed: Stage > Scroll; strobe gate, tremolo: Stage > Gate; jumps, repeat, LFO: Stage > Header
     if(columns){   // three columns with everything in view
-        if(ImGui::BeginTable("##sceneSound", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
+        if(ImGui::BeginTable("##sceneSound", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)){
             auto all = [](std::vector<std::string> a, const std::vector<std::string>& b){ a.insert(a.end(), b.begin(), b.end()); return a; };
             ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.8f, 0.6f, 1.0f, 1), "LEVELS & STEREO"); ImGui::Separator();
             changed |= drawPerformanceSparse(s, all(levels, levelsMore), "levels");
-            ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.8f, 0.6f, 1.0f, 1), "SCROLL SPEED"); ImGui::SameLine(); ImGui::TextDisabled("repeat, gate, jumps: Header tab"); ImGui::Separator();
-            changed |= drawPerformanceSparse(s, all(move, moveMore), "move");
             ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.8f, 0.6f, 1.0f, 1), "KICK"); ImGui::Separator();
             changed |= drawKickSettings(s);
             ImGui::EndTable();
@@ -231,8 +387,6 @@ inline bool Editor::drawSceneSound(Scene& s, bool columns){
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     if(ImGui::CollapsingHeader("Levels & stereo"))
         changed |= drawPerformanceCard(s, levels, levelsMore);
-    if(ImGui::CollapsingHeader("Scroll speed"))
-        changed |= drawPerformanceCard(s, move, moveMore);
     if(ImGui::CollapsingHeader("Kick")) changed |= drawKickSettings(s);
     return changed;
 }
@@ -831,9 +985,21 @@ inline void Editor::drawSceneWorkspace(const std::string& playing){
         if(ImGui::BeginTabItem("Sound")){
             ImGui::BeginChild("##stSound");
             if(!sp) nothing(); else {
-                ImGui::TextDisabled("This scene's sound: levels and stereo, scroll speed, kick. Saved with the scene; acts at once while it plays.");
+                ImGui::TextDisabled("This scene's sound: levels and stereo, kick. Saved with the scene; acts at once while it plays.");
                 changed |= drawSceneSound(*sp, true);
             }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if(ImGui::BeginTabItem("Scroll")){
+            ImGui::BeginChild("##stScroll");
+            changed |= drawScrollTab(sp);
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if(ImGui::BeginTabItem("Gate")){
+            ImGui::BeginChild("##stGate");
+            changed |= drawGateTab(sp);
             ImGui::EndChild();
             ImGui::EndTabItem();
         }

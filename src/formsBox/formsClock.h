@@ -52,12 +52,44 @@ inline std::vector<float> perfV(const json& p, const char* k, std::vector<float>
     return d;
 }
 
+// An LFO's value (the header's, and the scroll speed's modulator), -1..1, at `cycles` (whole part = which cycle, fraction = where in it).
+// Shapes: 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 random steps (a new level every
+// cycle), 6 noise (a smooth wander, about one swing per cycle). Random steps are a hash of the
+// cycle number: the same at the same musical place, and no draw from the header's random stream.
+enum { kHeaderLfoShapes = 7 };
+inline const char* headerLfoShapeName(int shape){
+    static const char* n[kHeaderLfoShapes] = {"Sine", "Triangle", "Ramp up", "Ramp down", "Square", "Random steps", "Noise"};
+    return n[shape < 0 ? 0 : shape >= kHeaderLfoShapes ? kHeaderLfoShapes - 1 : shape];
+}
+inline float headerLfoValue(int shape, double cycles, const std::function<float(float, float)>& noise2){
+    double whole = std::floor(cycles);
+    float ph = (float)(cycles - whole);
+    switch(shape){
+        default:
+        case 0: return std::sin(6.2831853f * ph);
+        case 1: return ph < 0.25f ? 4 * ph : ph < 0.75f ? 2 - 4 * ph : 4 * ph - 4;
+        case 2: return 2 * ph - 1;
+        case 3: return 1 - 2 * ph;
+        case 4: return ph < 0.5f ? 1.0f : -1.0f;
+        case 5: {
+            uint32_t h = (uint32_t)(int64_t)whole * 2654435761u;
+            h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+            return (h & 0xffffff) / (float)0x7fffff - 1.0f;
+        }
+        case 6: {
+            // wrapped, so that the float keeps its precision late in a long session
+            float n = noise2 ? noise2((float)std::fmod(cycles, 4096.0), 7) : 0.5f;
+            return clampf((n - 0.5f) * 3.0f, -1, 1);
+        }
+    }
+}
+
 // ================================================================ Transport
 
 class Transport {
 public:
     // inputs
-    float speed = 1;            // "Speed" (custom GUI ±24)
+    float speed = 1;            // "Speed" (the node's, ±32)
     bool pause = false;
     bool autoGo = true;         // user switch; session automation cannot override it
     bool analogMode = false;    // pitch follows speed (tape)
@@ -90,18 +122,31 @@ public:
         bpm = easedBpm + mapClamp(bpmAdd, -1, 1, -999, 999);
 
         // --- speed modulation from the scene (Macro_8 phasorSpeedOut): noise × mod × eased chance
-        float n = std::pow(clampf(noise2((float)t * 0.2f, 0), 0, 1), 2.4f);
+        float modRate = perfF(perf, "phasorModRate", 1);
+        float n = std::pow(clampf(noise2(modRate == 1 ? (float)t * 0.2f : (float)t * 0.2f * modRate, 0), 0, 1), 2.4f);
         float sp = mapClamp(n, 0.1f, 0.9f, perfF(perf, "PhasorMinSpeed", -0.1135f), perfF(perf, "PhasorMaxSpeed", 0.5075f));
+        // the scene may pick a shape for the modulator instead of the noise (phasorModShape 1..6:
+        // sine, triangle, ramp up, ramp down, square, random steps), one cycle every phasorModBeats
+        // beats of the tempo (a clock of its own: the image's beat cannot time what moves the image)
+        modBeats += dt * bpm / 60.0;
+        int modShape = (int)std::lround(perfF(perf, "phasorModShape", 0));
+        if(modShape > 0){
+            double cycles = modBeats / std::max(1.0 / 16, (double)perfF(perf, "phasorModBeats", 16));
+            float u = (headerLfoValue(std::min(modShape, 6) - 1, cycles, nullptr) + 1) * 0.5f;
+            float lo = perfF(perf, "PhasorMinSpeed", -0.1135f), hi = perfF(perf, "PhasorMaxSpeed", 0.5075f);
+            sp = lo + (hi - lo) * u;
+        }
         sp *= perfF(perf, "phasorSpeedMod", 0);
-        // Chance_3 every 6 s, eased over 3 s (BiPow 0.597)
-        double c6 = std::floor(t / 6.0);
+        // Chance_3 every 6 s, eased over 3 s (BiPow 0.597); the scene may set the 6 s (the ease is half of it)
+        const double modEvery = std::max(0.25, (double)perfF(perf, "phasorModEvery", 6));
+        double c6 = std::floor(t / modEvery);
         if(c6 != chanceCycle){
             chanceCycle = c6;
             float u = std::uniform_real_distribution<float>(0, 1)(rng);
             float v = u < perfF(perf, "phasorModChance", 0) ? 1.0f : 0.0f;
             if(v != chanceTarget){ chanceStart = chanceEased; chanceTarget = v; chanceT0 = t; }
         }
-        float pe = (float)((t - chanceT0) / 3.0);
+        float pe = (float)((t - chanceT0) / (modEvery * 0.5));
         chanceEased = pe >= 1 ? chanceTarget : smoothInterp(chanceStart, chanceTarget, biPow(clampf(pe, 0, 1), 0.597f));
         float phasorSpeed = sp * chanceEased;
 
@@ -150,7 +195,7 @@ public:
 private:
     float easedBpm = 120, easeStart = 120, easeTarget = -1;
     double easeT0 = 0;
-    double chanceCycle = -1, chanceT0 = 0;
+    double chanceCycle = -1, chanceT0 = 0, modBeats = 0;
     float chanceTarget = 0, chanceStart = 0, chanceEased = 0;
     float smoothedSpeed = 0;
     bool first = true;
@@ -189,38 +234,6 @@ private:
 
 // ================================================================ Header
 
-// The header LFO's value, -1..1, at `cycles` (whole part = which cycle, fraction = where in it).
-// Shapes: 0 sine, 1 triangle, 2 ramp up, 3 ramp down, 4 square, 5 random steps (a new level every
-// cycle), 6 noise (a smooth wander, about one swing per cycle). Random steps are a hash of the
-// cycle number: the same at the same musical place, and no draw from the header's random stream.
-enum { kHeaderLfoShapes = 7 };
-inline const char* headerLfoShapeName(int shape){
-    static const char* n[kHeaderLfoShapes] = {"Sine", "Triangle", "Ramp up", "Ramp down", "Square", "Random steps", "Noise"};
-    return n[shape < 0 ? 0 : shape >= kHeaderLfoShapes ? kHeaderLfoShapes - 1 : shape];
-}
-inline float headerLfoValue(int shape, double cycles, const std::function<float(float, float)>& noise2){
-    double whole = std::floor(cycles);
-    float ph = (float)(cycles - whole);
-    switch(shape){
-        default:
-        case 0: return std::sin(6.2831853f * ph);
-        case 1: return ph < 0.25f ? 4 * ph : ph < 0.75f ? 2 - 4 * ph : 4 * ph - 4;
-        case 2: return 2 * ph - 1;
-        case 3: return 1 - 2 * ph;
-        case 4: return ph < 0.5f ? 1.0f : -1.0f;
-        case 5: {
-            uint32_t h = (uint32_t)(int64_t)whole * 2654435761u;
-            h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
-            return (h & 0xffffff) / (float)0x7fffff - 1.0f;
-        }
-        case 6: {
-            // wrapped, so that the float keeps its precision late in a long session
-            float n = noise2 ? noise2((float)std::fmod(cycles, 4096.0), 7) : 0.5f;
-            return clampf((n - 0.5f) * 3.0f, -1, 1);
-        }
-    }
-}
-
 class Header {
 public:
     std::function<double(float phase,float headerPos)> beatAt;
@@ -236,9 +249,12 @@ public:
     // The image stands still (Pause, or Speed 0). With runWhenStill the timed effects (beat repeat,
     // strobe gate, the LFO; and the layers' animated masks, through freeBeats) go on at the tempo:
     // their beat is the image's plus the beats spent standing still. When the image moves again
-    // that extra is rounded to whole 2-bar spans, so everything is back on the image's own beat.
+    // the header's extra goes back to 0 (repeat, gate and LFO are on the image's own beat again,
+    // exactly as if there had been no pause); stillBeats never goes back, so that what only
+    // evolves (the masks) goes on from where it is, without a step.
     bool still = false, runWhenStill = true;
-    double freeBeats = 0;       // output: beats to add to the image's beat for timed effects
+    double freeBeats = 0;       // output: beats added to the image's beat for the header's timed effects (0 while it moves)
+    double stillBeats = 0;      // output: all the beats spent standing still so far (never reset)
     bool tremoloOn = false;     // the scenes' tremolo on the opacity (off: Opacity = beat-repeat fade x strobe gate)
     float headerMin = 3.0f / 7, headerMax = 4.0f / 7;   // fractions of the width (MultiSlider grid)
     json perf = json::object();
@@ -249,7 +265,8 @@ public:
     float headerNorm = 0, phLock = 0, phOff = 0, opacity = 1;
     int actualBar = 0;
     float repeatPx = 0;
-    float lfoPx = 0;            // the scene's header LFO: px added to the header this frame (after the view's edges)
+    float lfoPx = 0;            // px added to the header this frame by what is not the music's own motion: the scene's LFO and its jumps on the beat (after the view's edges)
+    float jumpPx = 0;           // the jump on the beat's part of it (before the edges)
     float repeatOpacity = 1, gate = 1, tremolo = 1;
 
     std::function<float(float, float)> noise2 = [](float x, float){ return 0.5f + 0.5f * std::sin(x * 6.2831853f); };
@@ -273,6 +290,8 @@ public:
             jumpTarget = uni();
             jumpChance = uni() < perfF(perf, "HeaderModChance", 0) ? 1.0f : 0.0f;
         }
+        const bool jumpsOnBeat = perfF(perf, "headerJumpQuant", 0) > 0.5f;
+        if(jumpsOnBeat) jumpChance = 0;   // the scene jumps on the beat instead (below): no glide to a free place
         jumpSw = 0.9113f * jumpSw + (1 - 0.9113f) * jumpChance;
         float sw3 = hdrIn * (1 - jumpSw) + jumpTarget * jumpSw;
         float s2 = mapClamp(clampf(noise2((float)t * 0.1f, 3), 0, 1), 0, 1, 0.93f, 0.99f);
@@ -286,8 +305,8 @@ public:
         float sweep=minPx+(maxPx-minPx)*ph10;
         float baseHeader=std::fmod(hs+(autoHeader?sweep:0.f),W);
         float beats=(float)std::max(1.0/16,bars)*4.f;
-        if(still && runWhenStill){ freeBeats += dt * bpm / 60.0; wasStill = true; }
-        else if(wasStill){ wasStill = false; freeBeats = runWhenStill ? std::round(freeBeats / 8.0) * 8.0 : 0.0; }
+        if(still && runWhenStill){ freeBeats += dt * bpm / 60.0; stillBeats += dt * bpm / 60.0; }
+        else freeBeats = 0;
         auto beatOf=[&](float x){return (beatAt?beatAt(phase,x):(double)(phase+x/W)*beats)+freeBeats;};
         double baseBeat=beatOf(baseHeader);
         // --- beat repeat: advance from the musical beat, never an independent BPM timer
@@ -320,17 +339,47 @@ public:
         int available=stepPx>0?(int)std::floor(baseHeader/stepPx):0;
         if(repeatOn && k>available)repeatPx=(repeatCount%std::max(1,std::min(numReps,available+1)))*stepPx;
         headerPos = baseHeader-repeatPx;
-        // --- the scene's header LFO: a swing around the header, on the musical beat (the same at
+        // --- the scene's header LFO: added to the header's place, always to its right (0 .. depth
+        // of the view's width: the header's own place is the swing's left end), on the musical beat (the same at
         // the same place in the music, whatever the frame rate or Speed). Added last: the repeat
         // and the gate keep their timing, measured without it. Depth 0: nothing changes.
-        lfoPx = 0;
+        lfoPx = 0; jumpPx = 0;
+        // --- jumps on the beat: at beat-quantized moments (one of headerJumpEvery, in beats, picked
+        // at random each time) the header may jump (HeaderModChance) by a whole number of
+        // headerJumpGrid beats from its place, to anywhere in the view, at once (no glide): what it
+        // plays there stays on the beat. Otherwise it goes back to its place.
+        if(jumpsOnBeat){
+            double b = beatOf(0);
+            if(b >= jumpNextBeat || b < jumpLastBeat - 1.0){
+                auto every = perfV(perf, "headerJumpEvery", {1, 2, 4});
+                double len = std::max(1.0 / 16, (double)every[std::min((size_t)(uni() * every.size()), every.size() - 1)]);
+                jumpNextBeat = (std::floor(b / len + 1e-7) + 1) * len;
+                float gridPx = W / beats * std::max(1.0f / 16, perfF(perf, "headerJumpGrid", 1));
+                jumpSteps = 0;
+                if(uni() < perfF(perf, "HeaderModChance", 0)){
+                    int lo = (int)std::ceil(-headerPos / gridPx), hi = (int)std::floor((W - 1 - headerPos) / gridPx);
+                    if(hi > lo){ int n = lo + std::min(hi - lo, (int)(uni() * (hi - lo + 1))); if(n == 0) n = hi > 0 ? 1 : -1; jumpSteps = (float)n; }
+                }
+            }
+            jumpLastBeat = b;
+            float gridPx = W / beats * std::max(1.0f / 16, perfF(perf, "headerJumpGrid", 1));
+            jumpPx = jumpSteps * gridPx;
+            if(jumpPx != 0){
+                float want = clampf(headerPos + jumpPx, 0, std::max(0.0f, W - 1));
+                lfoPx = want - headerPos;
+                headerPos = want;
+            }
+        }else{ jumpNextBeat = -1e18; jumpSteps = 0; }
         float lfoDepth = clampf(perfF(perf, "headerLfoDepth", 0), 0, 1);
         if(lfoDepth > 0){
             double period = std::max(1.0 / 64, (double)perfF(perf, "headerLfoBeats", 4));
             double cycles = beatOf(0) / period + perfF(perf, "headerLfoPhase", 0);
             float v = headerLfoValue((int)std::lround(perfF(perf, "headerLfoShape", 0)), cycles, noise2);
-            float want = clampf(headerPos + v * lfoDepth * 0.5f * W, 0, std::max(0.0f, W - 1));
-            lfoPx = want - headerPos;
+            // past the view's right edge it comes back in from the left (it wraps around the page)
+            float want = headerPos + (v + 1) * 0.5f * lfoDepth * W;
+            if(want >= W) want = std::fmod(want, W);
+            want = clampf(want, 0, std::max(0.0f, W - 1));
+            lfoPx += want - headerPos;
             headerPos = want;
         }
         headerPx = (int)headerPos;
@@ -339,11 +388,15 @@ public:
         phLock = std::fmod(phase + phOff, 1.0f);
         actualBar = std::min(std::max(1, (int)std::ceil(bars - 1e-9)) - 1, (int)(phLock * std::max(1.0 / 16, bars)));
 
-        // --- strobe gate: in the second half of every 2-bar span, with gateChance
+        // --- strobe gate: in the second half of every 2-bar span, with gateChance (the scene may
+        // set the span (gateSpan, bars), where in it the gate may start (gateStart) and the lit part
+        // of each flash (gatePW); defaults = the patch: 2 bars, 0.5, 0.25)
         double heardBeat=beatOf(headerPos-lfoPx);
-        double window=std::floor(heardBeat/8.0);
-        float g=(float)(heardBeat/8.0-window);
-        bool win = g >= 0.5f;
+        const double gateSpan=4.0*std::max(0.25,(double)perfF(perf,"gateSpan",2));
+        const float gateStart=clampf(perfF(perf,"gateStart",0.5f),0,1);
+        double window=std::floor(heardBeat/gateSpan);
+        float g=(float)(heardBeat/gateSpan-window);
+        bool win = g >= gateStart;
         if(win != lastWin || (win && window!=lastGateWindow)){
             lastWin = win;
             lastGateWindow=window;
@@ -353,9 +406,9 @@ public:
                 gateMult = gm[std::min((size_t)(uni() * gm.size()), gm.size() - 1)];
             }
         }
-        double cycles=(heardBeat-(window*8+4))*gateMult;
+        double cycles=(heardBeat-(window*gateSpan+gateStart*gateSpan))*gateMult;
         gatePhase=(float)(cycles-std::floor(cycles));
-        gate = gateOn ? (gatePhase < 0.25f ? 1.0f : 0.0f) : 1.0f;
+        gate = gateOn ? (gatePhase < perfF(perf, "gatePW", 0.25f) ? 1.0f : 0.0f) : 1.0f;
 
         // --- tremolo (Macro_8 opacityOut)
         float n2 = clampf(noise2((float)t * 0.1f, 3), 0, 1);
@@ -390,7 +443,10 @@ public:
 private:
     float headerPosOut = 0, hs = 0, lastWidth = 0;
     float jumpPhase = 0, jumpDiv = 1, jumpTarget = 0, jumpChance = 0, jumpSw = 0;
-    bool lastAfterStart = false, repeatOn = false, wasStill = false;
+    bool lastAfterStart = false, repeatOn = false;
+    // jumps on the beat
+    double jumpNextBeat = -1e18, jumpLastBeat = 0;
+    float jumpSteps = 0;
     float lastPh9 = 0, beatLen = 0.5f, repeatPhase = 0;
     int repeatCount = 0;
     double repeatStartBeat=0,lastGateWindow=0;

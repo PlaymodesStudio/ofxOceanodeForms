@@ -141,6 +141,67 @@ int main(int, char** argv){
                o[(80 * W + 101) * 4], 0.8 * 255 * perPx, o[(80 * W + 130) * 4], 0.8 * 255 * std::pow(perPx, 30), o[(80 * W + 160) * 4], 0.8 * 255 * std::pow(perPx, 60), worst, left, otherRows);
         if(worst > 1.5 || left || otherRows){ fails++; printf("  FAIL: trail\n"); }
     }
+    // ---- Trail filters: dots near the top and near the bottom, low-pass 0.3: the bottom's tail as without
+    // a filter, the top's gone; high-pass 0.7: the reverse. Open (on = 0, or 1 / 0): identical to no filter.
+    {
+        auto src = img([](int x, int y, int){ return (x == 40 && (y == 5 || y == H - 6)) ? 255 : 0; });
+        auto render = [&](float low, float high, float on){
+            Target s = target(W, H, src.data()), a = target(W, H), b = target(W, H), d = target(W, H);
+            float L = 60, perPx = std::exp(-6.9078f / L);
+            int steps = (int)std::ceil(std::log2(std::max(2.0f, L * 1.5f)));
+            Target* srcT = &s;
+            for(int i = 0; i < steps; i++){
+                Target* dst = (srcT == &a) ? &b : &a;
+                float st = (float)(1 << i);
+                run(trail, *dst, W, H, [&]{ bindTex(trail, "tex", srcT->t, 0); glUniform1f(glGetUniformLocation(trail, "stepPx"), st); glUniform1f(glGetUniformLocation(trail, "decay"), std::pow(perPx, st));
+                    glUniform3f(glGetUniformLocation(trail, "filt"), low, high, on); glUniform1f(glGetUniformLocation(trail, "height"), H); });
+                srcT = dst;
+            }
+            run(mix, d, W, H, [&]{ bindTex(mix, "tex", srcT->t, 0); bindTex(mix, "orig", s.t, 1); glUniform1f(glGetUniformLocation(mix, "level"), 0.8f);
+                glUniform3f(glGetUniformLocation(mix, "filt"), low, high, on); glUniform1f(glGetUniformLocation(mix, "height"), H); });
+            return readBack(d, W, H);
+        };
+        auto plain = render(1, 0, 0), open = render(1, 0, 1), lp = render(0.3f, 0, 1), hp = render(1, 0.7f, 1);
+        // readBack rows: which of y = 5 / H - 6 is the picture's top depends on the harness; take the two rows as A and B
+        auto at = [&](const std::vector<unsigned char>& o, int y, int x){ return (int)o[(y * W + x) * 4]; };
+        int yA = 5, yB = H - 6;
+        bool openSame = plain == open;
+        // one of the rows keeps its tail under the low-pass and loses it under the high-pass; the other the reverse; the dots themselves stay
+        int lpA = at(lp, yA, 50), lpB = at(lp, yB, 50), hpA = at(hp, yA, 50), hpB = at(hp, yB, 50), ref = at(plain, yA, 50);
+        bool split = ((lpA == ref && lpB == 0 && hpA == 0 && hpB == ref) || (lpB == ref && lpA == 0 && hpB == 0 && hpA == ref));
+        bool dots = at(lp, yA, 40) == 255 && at(lp, yB, 40) == 255 && at(hp, yA, 40) == 255 && at(hp, yB, 40) == 255;
+        printf("Trail filters: open identical %d; tail at +10 unfiltered %d; low-pass rows %d / %d, high-pass rows %d / %d; dots kept %d\n", (int)openSame, ref, lpA, lpB, hpA, hpB, (int)dots);
+        if(!openSame || !split || !dots || ref < 40){ fails++; printf("  FAIL: trail filters\n"); }
+        render(1, 0, 0);   // uniforms stay with the program: leave the filter off for the tests below (the app sets it on every pass)
+    }
+    // ---- Antitrail: the same passes with a negative step: the tail is to the LEFT of the dot, nothing right of it
+    {
+        auto src = img([](int x, int y, int){ return (x == 100 && y == 80) ? 255 : 0; });
+        Target s = target(W, H, src.data()), a = target(W, H), b = target(W, H), d = target(W, H);
+        float L = 60, perPx = std::exp(-6.9078f / L);
+        int steps = (int)std::ceil(std::log2(std::max(2.0f, L * 1.5f)));
+        Target* srcT = &s;
+        for(int i = 0; i < steps; i++){
+            Target* dst = (srcT == &a) ? &b : &a;
+            float st = (float)(1 << i);
+            run(trail, *dst, W, H, [&]{ bindTex(trail, "tex", srcT->t, 0); glUniform1f(glGetUniformLocation(trail, "stepPx"), -st); glUniform1f(glGetUniformLocation(trail, "decay"), std::pow(perPx, st)); });
+            srcT = dst;
+        }
+        run(mix, d, W, H, [&]{ bindTex(mix, "tex", srcT->t, 0); bindTex(mix, "orig", s.t, 1); glUniform1f(glGetUniformLocation(mix, "level"), 0.8f); });
+        auto o = readBack(d, W, H);
+        double worst = 0; int right = 0, otherRows = 0;
+        for(int x = 0; x < W; x++){
+            int v = o[(80 * W + x) * 4], va = o[(80 * W + x) * 4 + 3];
+            double ref = x > 100 ? 0 : x == 100 ? 255 : 0.8 * 255 * std::pow(perPx, 100 - x);
+            worst = std::max(worst, std::fabs(v - ref));
+            if(x > 100 && v) right++;
+            if(std::abs(v - va) > 0) worst = std::max(worst, 99.0);
+        }
+        for(int y = 0; y < H; y++) if(y != 80) for(int x = 0; x < W; x++) if(o[(y * W + x) * 4]) otherRows++;
+        printf("Antitrail (60 px, level 0.8): at -1 %d (want %.0f), -30 %d (want %.0f); worst vs CPU %.2f levels; lit right of the dot %d, on other rows %d\n",
+               o[(80 * W + 99) * 4], 0.8 * 255 * perPx, o[(80 * W + 70) * 4], 0.8 * 255 * std::pow(perPx, 30), worst, right, otherRows);
+        if(worst > 1.5 || right || otherRows){ fails++; printf("  FAIL: antitrail\n"); }
+    }
     // ---- Echo: dots at x = 20 on several rows, a fractional delay (33.4 px), feedback 0.6, mix 0.7.
     // Every repeat on round(k * delay) (no drift), at mix * feedback^(k-1) * filter^k; nothing
     // elsewhere; alpha alike. Then the filters: open = no change by row; low-pass / high-pass fade

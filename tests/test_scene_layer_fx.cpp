@@ -20,5 +20,14 @@ int main(){
         LayerFxValues c = LayerFxValues::from(json{{"echo", 99}, {"echoFeedback", 2}}, 0); ok(c.echo == 8 && c.echoFeedback == 0.95f, "echo clamped");
         LayerFxValues old = LayerFxValues::from(json{{"trail", 1}}, 0); ok(old.echo == 0 && !old.echoOn(), "scenes saved before the echo: none");
     }
+    {
+        LayerFxValues t = LayerFxValues::from(json(), 0); t.anti = 1.5f; ok(t.any(), "antitrail alone counts as an effect");
+        json w = t.toJson(0); ok(w.size() == 1 && w.contains("anti"), "antitrail: only the length written at the default level");
+        t.antiLevel = 0.3f; ok(LayerFxValues::from(json::parse(t.toJson(0).dump()), 0) == t, "antitrail round trip");
+        ok(LayerFxValues::from(json{{"trail", 1}}, 0).anti == 0, "scenes saved before the antitrail: none");
+        LayerFxValues q = LayerFxValues::from(json(), 0); q.trail = 1; q.trailLow = 0.4f; q.antiHigh = 0.2f;
+        ok(q.toJson(0).size() == 3 && LayerFxValues::from(json::parse(q.toJson(0).dump()), 0) == q, "tail filters round trip, only what is set written");
+        ok(LayerFxValues::from(json{{"trail", 1}}, 0).trailLow == 1 && LayerFxValues::from(json{{"trail", 1}}, 0).trailHigh == 0, "scenes saved before the tail filters: open");
+    }
     std::cout << (bad ? "FAILED" : "all passed") << "\n"; return bad;
 }

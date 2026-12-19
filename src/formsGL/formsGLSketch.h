@@ -1309,6 +1309,18 @@ private:
         return random(1) < 0.5f ? -mag : mag;
     }
 
+    // The depth of a note's vibrato or tremolo at `ph` (0..1 along the note). env: the note's
+    // envelope there (mode 0 follows it, squared, as the notes always did).
+    static float depthAlong(int mode, float curve, float ph, float env){
+        switch(mode){
+            default:
+            case 0: return pjPow(env, 2);
+            case 1: return 1;
+            case 2: return pjPow(pjConstrain(ph, 0.0f, 1.0f), curve);
+            case 3: return pjPow(pjConstrain(1 - ph, 0.0f, 1.0f), curve);
+            case 4: return pjPow(std::max(0.0f, std::sin(P_PI * pjConstrain(ph, 0.0f, 1.0f))), curve);
+        }
+    }
     struct NoteCell {
         float x = 0, w = 0, p0 = 0, p1 = 0;
         bool slide = false;
@@ -1318,6 +1330,10 @@ private:
         int ampshape = 0; float ampow = 0;
         int lfoshape = 0; float lfocycles = 0; int lfohp = 0; float lfopow = 0;
         float tremamp = 0, tremcyc = 0, vibamp = 0, vibcyc = 0;
+        // how deep the vibrato / the tremolo is along the note: 0 with the note's envelope (squared: as
+        // it always was), 1 steady, 2 grows, 3 fades, 4 swells (grows then fades); curve: the power
+        // on that rise or fall (1 = a straight line)
+        int vibEnv = 0, tremEnv = 0; float vibCurve = 1, tremCurve = 1;
         float detune = 0, partDet = 0, vol = 1;
         bool transpose = false, safe = true, pgStyle = false;
         float spanLo = 1, spanHi = 1; int spanAlign = 0;
@@ -1378,8 +1394,8 @@ private:
                     float env = envelope(ph2, n.ampshape);
                     float trem = lfomod(ph2, 2, n.tremcyc, 0);
                     float vib = (lfomod(ph2, 2, n.vibcyc, 0) * 2) - 1;
-                    trem = trem * n.tremamp * hicut * locut * (pjPow(env, 2));
-                    vib = vib * n.vibamp * (pjPow(env, 2));
+                    trem = trem * n.tremamp * hicut * locut * depthAlong(n.tremEnv, n.tremCurve, ph2, env);
+                    vib = vib * n.vibamp * depthAlong(n.vibEnv, n.vibCurve, ph2, env);
                     int tr = 0;
                     if(n.transpose){ int bi = (int)((n.x + xo + i) / barSize); tr = (int)(transposeList[std::max(0, std::min(59, bi))] * noteh); }
                     if(n.ampow != 0) env = pjPow(env, n.ampow); else env = 1;
@@ -1592,6 +1608,7 @@ private:
                     n.hicutpow = p.f("hicut"); n.locutpow = p.f("locut"); n.ampshape = p.option("envelope"); n.ampow = p.f("envPower");
                     n.lfoshape = p.option("lfoShape"); n.lfocycles = p.f("lfoCycles"); n.lfohp = 0; n.lfopow = p.f("lfoPower");
                     n.tremamp = p.f("tremolo"); n.tremcyc = p.f("tremCycles"); n.vibamp = p.f("vibrato") * noteh; n.vibcyc = p.f("vibCycles");
+                    n.vibEnv = p.option("vibEnvelope"); n.vibCurve = p.f("vibCurve"); n.tremEnv = p.option("tremEnvelope"); n.tremCurve = p.f("tremCurve");
                     n.detune = p.f("detune") * noteh; n.partDet = p.f("partialDetune"); n.vol = vol;
                     n.col = style.strokeColor;
                     n.transpose = along;
@@ -2579,7 +2596,11 @@ private:
     }
     // Legacy.pde portamentoPG: a glide from (x0, y0) to (x1, y1) along a sigmoid, with vibrato and
     // a noise wobble, one vertex per pixel, stroked (SQUARE cap)
-    void portamentoPG(float x0, float y0, float x1, float y1, float tens, float vib, float perlinfreq, float perlinampinsemitones){
+    // vibEnv / vibCurve / vibCyc (the Lines instrument's own vibrato shape): 0 / - / 0 = as it always was
+    // (about 7.6 cycles, swelling and fading by itself); else depthAlong's steady / grows / fades /
+    // swells, and vibCyc whole cycles along the glide when above 0.
+    void portamentoPG(float x0, float y0, float x1, float y1, float tens, float vib, float perlinfreq, float perlinampinsemitones,
+                      int vibEnv = 0, float vibCurve = 1, float vibCyc = 0){
         style.cap = Canvas::SQUARE;
         float noteheight = height / (float)notegrid;
         float distX = x1 - x0 + 1;
@@ -2593,8 +2614,8 @@ private:
             float ph = i / pointnum;
             float perl = P.noise((ph * perlinfreq) + noisey, noisey2);
             perl = ((perl * 2) - 1) * (perlinampinsemitones * noteheight);
-            float sinamp = (1 + pjSinF(ph * 4)) / 2;
-            float sinus = (pjSinF(ph * 48) * sinamp) * (noteheight / 2);
+            float sinamp = vibEnv == 0 ? (1 + pjSinF(ph * 4)) / 2 : depthAlong(vibEnv, vibCurve, ph, 1);
+            float sinus = ((vibCyc > 0 ? pjSinF(ph * P_TWO_PI * vibCyc) : pjSinF(ph * 48)) * sinamp) * (noteheight / 2);
             float x = x0 + (ph * distX);
             float y = (sinus * vib) + y0 + (sigmoid(ph, tens) * distY) + perl;
             pts.push_back({x, y});
@@ -2677,7 +2698,7 @@ private:
                 if(p.f("harmonicsTaper") > 0) style.strokeWeight = p.f("thickness") * UY * lineWeight * (1 - p.f("harmonicsTaper") * pjPow(j / (float)n, p.f("harmonicsTaperPower")));
                 for(int c2 = 0; c2 < copies; c2++){
                     float dy = copies == 1 ? 0 : pjMap((float)c2, 0, (float)(copies - 1), -spread, spread);
-                    if(glide) portamentoPG(x0, y[0] + dy, x1, y[1] + dy, p.f("glideTension"), p.f("vibrato"), p.f("wobbleFreq"), p.f("wobble"));
+                    if(glide) portamentoPG(x0, y[0] + dy, x1, y[1] + dy, p.f("glideTension"), p.f("vibrato"), p.f("wobbleFreq"), p.f("wobble"), p.option("vibEnvelope"), p.f("vibCurve"), p.f("vibCycles"));
                     else {
                         float w = x1 - x0;
                         bezier(x0, y[0] + dy, x0 + w * tension, y[0] + dy, x1 - w * tension, y[1] + dy, x1, y[1] + dy);
@@ -2734,7 +2755,7 @@ private:
                 float y0 = height - cur[i] * noteh - safey;
                 float y1 = height - next[i] * noteh - safey;
                 strokeColour(lineCol[i]);
-                if(glide) portamentoPG(x0, y0, x1, y1, p.f("glideTension"), p.f("vibrato"), p.f("wobbleFreq"), p.f("wobble"));
+                if(glide) portamentoPG(x0, y0, x1, y1, p.f("glideTension"), p.f("vibrato"), p.f("wobbleFreq"), p.f("wobble"), p.option("vibEnvelope"), p.f("vibCurve"), p.f("vibCycles"));
                 else {
                     float w = x1 - x0;
                     if(dashR[1] > 0 && (dashC >= 100 || random(100) < dashC)){

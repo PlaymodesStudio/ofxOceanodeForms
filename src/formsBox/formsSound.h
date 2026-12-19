@@ -50,6 +50,7 @@ struct SoundFrame {
         int arraysVersion = 0;               // bumped when pitch / gains / duck weights change
         float level = 1;
         float send = 0;                      // reverb send 0..1 (equal power: 1 = all to the reverb)
+        float detune = -1, lag = -1, attack = -1;   // the scene layer's own detune, lag and attack (below 0: the frame's)
     };
     std::vector<Layer> layers = std::vector<Layer>(SOUND_LAYERS);
     float bend = 0, detune = 0.0746f, bankGain = 0.0216f, lag = 1.0f / 30;
@@ -319,15 +320,17 @@ public:
                 }
                 setIf(st.banks[l], S.level, "level", L.level);
                 setIf(st.banks[l], S.send, "send", L.send);
-                setIf(st.banks[l], S.bend, "bend", f.bend);
-                setIf(st.banks[l], S.detune, "detune", f.detune);
+                // (the pair stays centred on the pitch: half the layer's extra detune off the bend)
+                { const float det = L.detune >= 0 ? L.detune : f.detune;   // (the pair stays centred on the pitch: the bend has half the engine's detune off)
+                setIf(st.banks[l], S.bend, "bend", f.bend + (f.detune - det) * 0.5f);
+                setIf(st.banks[l], S.detune, "detune", det); }
                 setIf(st.banks[l], S.gain, "gain", f.bankGain);
-                setIf(st.banks[l], S.lag, "lag", f.lag);
+                setIf(st.banks[l], S.lag, "lag", L.lag >= 0 ? L.lag : f.lag);
                 // sharp attacks: the bank's mode, the time between two slots (to half a millisecond: frame times wobble) and the attack
                 setIf(st.banks[l], S.sharp, "sharp", f.sharp ? 1.0f : 0.0f);
                 if(f.sharp){
                     setIf(st.banks[l], S.ramp, "ramp", std::max(0.001f, std::round(f.slotDt * 2000.0f) / 2000.0f));
-                    setIf(st.banks[l], S.attack, "attack", f.attack);
+                    setIf(st.banks[l], S.attack, "attack", L.attack >= 0 ? L.attack : f.attack);
                 }
             }
             // kick

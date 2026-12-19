@@ -38,7 +38,86 @@ struct SoundLayer {
     float level = 1;          // linear gain of the layer's bank
     float pan = 0;            // -1 left .. 1 right (balance on top of the spread)
     float spread = 1;         // 0 mono .. 1 the full per-partial stereo field
-    float reverb = 1;         // x the scene's reverb send (0 dry .. 2 double)
+    float reverb = 1;         // x the reverb send (0 dry .. 2 double): the engine's per-layer trim
+    float reverbSend = -1;    // the scene layer's own send to the general reverb, 0..1, used as it is (below 0: none of its own, it follows its scene's Reverb x the engine's factors)
+    // from the scene's layer (LayerSoundValues below); the defaults change nothing
+    float eqLow = 0, eqMid = 0, eqHigh = 0;   // dB: low shelf, mid bell, high shelf
+    float eqMidPitch = 72;                    // MIDI: the bell's centre (72 = C5, about 520 Hz)
+    float lowCut = 0, highCut = 140;          // MIDI: partials below / above fade out over half an octave
+    // the scene layer's own partial settings, independent of the engine's; below 0: not set, the engine's value is used
+    float detune = -1, lag = -1;              // semitones (right bank); amp lag, s
+    float loudness = -1;                      // equal-loudness blend 0..1
+    float spreadLow = -1, spreadHigh = -1;    // MIDI: the stereo field's pitch range
+    float duckDepth = -1, attack = -1;        // kick ducking depth 0..1 on this layer's partials; attack out of silence, s (sharp attacks)
+};
+
+// A layer's EQ as a gain per partial. The layer is a bank of sines of known pitch, so the EQ is
+// exact and costs nothing: each partial is simply louder or quieter (before the reverb send).
+// Low shelf: full below MIDI 43 (about 100 Hz), none above 57 (220 Hz). High shelf: none below 84
+// (1 kHz), full above 98 (2.3 kHz). Bell: a Gaussian an octave wide (to half its dB) around its centre.
+inline float layerEqGain(float midi, const SoundLayer& L){
+    auto smooth = [](float t){ t = std::max(0.0f, std::min(1.0f, t)); return t * t * (3 - 2 * t); };
+    float db = L.eqLow * (1 - smooth((midi - 43) / 14.0f)) + L.eqHigh * smooth((midi - 84) / 14.0f);
+    float d = (midi - L.eqMidPitch) / 12.0f;
+    db += L.eqMid * std::exp(-0.6931f * d * d * 4);
+    float g = std::pow(10.0f, db / 20.0f);
+    if(L.lowCut > 0) g *= smooth((midi - (L.lowCut - 6)) / 6.0f);
+    if(L.highCut < 140) g *= 1 - smooth((midi - L.highCut) / 6.0f);
+    return g;
+}
+
+// A scene layer's own sound (LayerDef::sound in the scene file: only what is not the default).
+// It acts on top of the engine's per-layer settings (Output > Sound engine, every scene):
+// The EQ is the scene's alone. Pan, spread and the partial settings (detune, lag,
+// loudness, stereo range, ducking, attack) are the layer's own values, independent of the engine's;
+// one that was never set (-1) uses the engine's. The reverb is the
+// layer's own send to the general reverb (reverbSend 0..1), used as it is: not scaled by the scene's
+// Reverb nor by the engine's Reverb Mult; a layer that never set one (-1) follows the scene's.
+struct LayerSoundValues {
+    float reverbSend = -1;
+    float pan = -2, spread = -1;   // the layer's own pan (-1..1) and spread (0..1); pan below -1 / spread below 0: not set, the engine's per-layer value
+    float eqLow = 0, eqMid = 0, eqMidPitch = 72, eqHigh = 0, lowCut = 0, highCut = 140;
+    float detune = -1, lag = -1, loudness = -1, spreadLow = -1, spreadHigh = -1, duckDepth = -1, attack = -1;   // below 0: the engine's
+    bool operator==(const LayerSoundValues& o) const {
+        return detune == o.detune && lag == o.lag && loudness == o.loudness && spreadLow == o.spreadLow && spreadHigh == o.spreadHigh && duckDepth == o.duckDepth && attack == o.attack && reverbSend == o.reverbSend && pan == o.pan && spread == o.spread && eqLow == o.eqLow && eqMid == o.eqMid && eqMidPitch == o.eqMidPitch
+            && eqHigh == o.eqHigh && lowCut == o.lowCut && highCut == o.highCut;
+    }
+    bool any() const { return !(*this == LayerSoundValues()); }
+    bool eqOn() const { return eqLow != 0 || eqMid != 0 || eqHigh != 0 || lowCut > 0 || highCut < 140; }
+    static LayerSoundValues from(const nlohmann::json& j){
+        LayerSoundValues v;
+        if(!j.is_object()) return v;
+        auto f = [&](const char* k, float& x, float lo, float hi){ auto it = j.find(k); if(it != j.end() && it->is_number()) x = std::min(hi, std::max(lo, it->get<float>())); };
+        f("reverbSend", v.reverbSend, 0, 1); f("pan", v.pan, -1, 1); f("spread", v.spread, 0, 1);
+        f("eqLow", v.eqLow, -36, 18); f("eqMid", v.eqMid, -36, 18); f("eqMidPitch", v.eqMidPitch, 24, 120); f("eqHigh", v.eqHigh, -36, 18);
+        f("lowCut", v.lowCut, 0, 127); f("highCut", v.highCut, 12, 140);
+        f("detune", v.detune, 0, 1); f("lag", v.lag, 0, 0.5f); f("loudness", v.loudness, 0, 1);
+        f("spreadLow", v.spreadLow, 0, 127); f("spreadHigh", v.spreadHigh, 0, 127); f("duckDepth", v.duckDepth, 0, 1); f("attack", v.attack, 0.0002f, 0.03f);
+        return v;
+    }
+    nlohmann::json toJson() const {
+        const LayerSoundValues d;
+        nlohmann::json j = nlohmann::json::object();
+        auto f = [&](const char* k, float x, float dx){ if(x != dx) j[k] = x; };
+        if(reverbSend >= 0) j["reverbSend"] = reverbSend;
+        if(pan >= -1) j["pan"] = pan;
+        if(spread >= 0) j["spread"] = spread;
+        f("eqLow", eqLow, d.eqLow); f("eqMid", eqMid, d.eqMid); f("eqMidPitch", eqMidPitch, d.eqMidPitch); f("eqHigh", eqHigh, d.eqHigh);
+        f("lowCut", lowCut, d.lowCut); f("highCut", highCut, d.highCut);
+        auto own = [&](const char* k, float x){ if(x >= 0) j[k] = x; };   // only what the layer set itself
+        own("detune", detune); own("lag", lag); own("loudness", loudness); own("spreadLow", spreadLow); own("spreadHigh", spreadHigh); own("duckDepth", duckDepth); own("attack", attack);
+        return j;
+    }
+    // the engine's layer settings with this scene layer's on top
+    SoundLayer applyTo(SoundLayer b) const {
+        b.reverbSend = reverbSend;
+        if(pan >= -1) b.pan = pan;
+        if(spread >= 0) b.spread = spread;
+        b.eqLow = eqLow; b.eqMid = eqMid; b.eqMidPitch = eqMidPitch; b.eqHigh = eqHigh; b.lowCut = lowCut; b.highCut = highCut;
+        b.detune = detune; b.lag = lag; b.loudness = loudness;
+        b.spreadLow = spreadLow; b.spreadHigh = spreadHigh; b.duckDepth = duckDepth; b.attack = attack;
+        return b;
+    }
 };
 
 // Global settings (Sonification tab; the ones marked "scene" can also come from the scene)
@@ -191,12 +270,15 @@ inline void partialGains(const std::vector<float>& pitch, int layer, const Sound
     gl.assign(n, 0); gr.assign(n, 0);
     const SoundLayer& L = s.layers[std::max(0, std::min((int)s.layers.size() - 1, layer))];
     float bl = std::min(1.0f, 1 - L.pan), br = std::min(1.0f, 1 + L.pan);
+    // the layer's own range and loudness curve when it set them, else the engine's
+    const float lowP = L.spreadLow >= 0 ? L.spreadLow : s.spreadLow, highP = L.spreadHigh >= 0 ? L.spreadHigh : s.spreadHigh;
+    const float blend = L.loudness >= 0 ? L.loudness : s.loudnessBlend;
     for(int i = 0; i < n; i++){
         float field = valueNoise(i * 8.0f / n, 0x5eed + layer * 7919) * 2 - 1;          // -1..1
-        float t = (pitch[i] - s.spreadLow) / std::max(1.0f, s.spreadHigh - s.spreadLow);
+        float t = (pitch[i] - lowP) / std::max(1.0f, highP - lowP);
         t = std::max(0.0f, std::min(1.0f, t));
         float p = field * t * t * (3 - 2 * t) * L.spread;
-        float el = equalLoudness(pitch[i], s.loudnessBlend);
+        float el = equalLoudness(pitch[i], blend) * layerEqGain(pitch[i], L);
         gl[i] = el * (1 + p) * 0.5f * bl;
         gr[i] = el * (1 - p) * 0.5f * br;
     }

@@ -91,28 +91,36 @@ struct LayerDef {
     // The layer's effects before the sound (blur, trail, echo, Perlin mask): only the values that are not
     // the defaults (LayerFxValues); empty: none. They switch with the scene.
     json fx;
+    // The layer's own sound in this scene (reverb send, pan, spread, EQ, detune, amp lag): only the
+    // values that are not the defaults (LayerSoundValues, formsSoundModel.h); empty: none. On top
+    // of the sound engine's per-layer settings (every scene).
+    json sound;
 };
 // A layer's effects as numbers (the scene's "fx" object <-> the node's controls)
 struct LayerFxValues {
     float hBlur = 0, vBlur = 0, trail = 0, trailLevel = 0.8f;
+    float anti = 0, antiLevel = 0.8f;   // the antitrail: a tail to the left of things, length in beats (0: off) and level
+    float trailLow = 1, trailHigh = 0, antiLow = 1, antiHigh = 0;   // the tails' low-pass (1: open) and high-pass (0: open)
     // echo: time between repeats in beats (0: off), feedback, mix, low-pass (1: open), high-pass (0: open)
     float echo = 0, echoFeedback = 0.5f, echoMix = 0.5f, echoLow = 1, echoHigh = 0;
     float maskAmount = 0, maskWidth = 4, maskHeight = 0.25f, maskContrast = 1, maskThreshold = 0, maskBlur = 0, maskSpeed = 0.25f;
     int maskSeed = 1; bool maskInvert = false, maskAnimate = false;
     bool operator==(const LayerFxValues& o) const {
-        return hBlur == o.hBlur && vBlur == o.vBlur && trail == o.trail && trailLevel == o.trailLevel && echo == o.echo && echoFeedback == o.echoFeedback
+        return trailLow == o.trailLow && trailHigh == o.trailHigh && antiLow == o.antiLow && antiHigh == o.antiHigh && anti == o.anti && antiLevel == o.antiLevel && hBlur == o.hBlur && vBlur == o.vBlur && trail == o.trail && trailLevel == o.trailLevel && echo == o.echo && echoFeedback == o.echoFeedback
             && echoMix == o.echoMix && echoLow == o.echoLow && echoHigh == o.echoHigh && maskAmount == o.maskAmount
             && maskWidth == o.maskWidth && maskHeight == o.maskHeight && maskContrast == o.maskContrast && maskThreshold == o.maskThreshold
             && maskBlur == o.maskBlur && maskSpeed == o.maskSpeed && maskSeed == o.maskSeed && maskInvert == o.maskInvert && maskAnimate == o.maskAnimate;
     }
     bool echoOn() const { return echo > 0.01f && echoMix > 0; }
-    bool any() const { return hBlur > 0.05f || vBlur > 0.05f || trail > 0.01f || echoOn() || maskAmount > 0; }
+    bool any() const { return hBlur > 0.05f || vBlur > 0.05f || trail > 0.01f || anti > 0.01f || echoOn() || maskAmount > 0; }
     // layer: its index (the mask seed's default is layer + 1, as the controls)
     static LayerFxValues from(const json& j, int layer){
         LayerFxValues v; v.maskSeed = layer + 1;
         if(!j.is_object()) return v;
         auto f = [&](const char* k, float& x, float lo, float hi){ auto it = j.find(k); if(it != j.end() && it->is_number()) x = std::clamp(it->get<float>(), lo, hi); };
         f("hBlur", v.hBlur, 0, 60); f("vBlur", v.vBlur, 0, 60); f("trail", v.trail, 0, 16); f("trailLevel", v.trailLevel, 0, 1);
+        f("anti", v.anti, 0, 16); f("antiLevel", v.antiLevel, 0, 1);
+        f("trailLow", v.trailLow, 0, 1); f("trailHigh", v.trailHigh, 0, 1); f("antiLow", v.antiLow, 0, 1); f("antiHigh", v.antiHigh, 0, 1);
         f("echo", v.echo, 0, 8); f("echoFeedback", v.echoFeedback, 0, 0.95f); f("echoMix", v.echoMix, 0, 1); f("echoLow", v.echoLow, 0, 1); f("echoHigh", v.echoHigh, 0, 1);
         f("maskAmount", v.maskAmount, 0, 1); f("maskWidth", v.maskWidth, 0.125f, 32); f("maskHeight", v.maskHeight, 0.01f, 2);
         f("maskContrast", v.maskContrast, 0.1f, 8); f("maskThreshold", v.maskThreshold, 0, 1); f("maskBlur", v.maskBlur, 0, 60); f("maskSpeed", v.maskSpeed, 0, 4);
@@ -125,6 +133,8 @@ struct LayerFxValues {
         json j = json::object();
         auto f = [&](const char* k, float x, float dx){ if(x != dx) j[k] = x; };
         f("hBlur", hBlur, d.hBlur); f("vBlur", vBlur, d.vBlur); f("trail", trail, d.trail); f("trailLevel", trailLevel, d.trailLevel);
+        f("anti", anti, d.anti); f("antiLevel", antiLevel, d.antiLevel);
+        f("trailLow", trailLow, d.trailLow); f("trailHigh", trailHigh, d.trailHigh); f("antiLow", antiLow, d.antiLow); f("antiHigh", antiHigh, d.antiHigh);
         f("echo", echo, d.echo); f("echoFeedback", echoFeedback, d.echoFeedback); f("echoMix", echoMix, d.echoMix); f("echoLow", echoLow, d.echoLow); f("echoHigh", echoHigh, d.echoHigh);
         f("maskAmount", maskAmount, d.maskAmount); f("maskWidth", maskWidth, d.maskWidth); f("maskHeight", maskHeight, d.maskHeight);
         f("maskContrast", maskContrast, d.maskContrast); f("maskThreshold", maskThreshold, d.maskThreshold); f("maskBlur", maskBlur, d.maskBlur); f("maskSpeed", maskSpeed, d.maskSpeed);
@@ -247,6 +257,7 @@ inline void to_json(json& j, const LayerDef& l){
     if(l.z >= 0) j["z"] = l.z;
     if(l.fixed.is_object()) j["fixed"] = l.fixed;
     if(l.fx.is_object() && !l.fx.empty()) j["fx"] = l.fx;
+    if(l.sound.is_object() && !l.sound.empty()) j["sound"] = l.sound;
 }
 inline void from_json(const json& j, LayerDef& l){
     l.bars = barsFrom(j, "bars", 8);
@@ -266,6 +277,7 @@ inline void from_json(const json& j, LayerDef& l){
     l.z = j.value("z", -1);
     l.fixed = j.contains("fixed") ? j["fixed"] : json();
     l.fx = (j.contains("fx") && j["fx"].is_object()) ? j["fx"] : json();
+    l.sound = (j.contains("sound") && j["sound"].is_object()) ? j["sound"] : json();
     l.cells = j.value("cells", std::vector<Cell>());
 }
 inline void to_json(json& j, const Scene& s){

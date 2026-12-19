@@ -76,7 +76,7 @@ public:
         addParameter(autoGo.set("Auto GO", true), ofxOceanodeParameterFlags_NoGuiWidget);
         addParameter(useSetlist.set("Setlist", true));
         addParameter(sceneIndex.set("Scene", 0, 0, 255));
-        addParameter(speed.set("Speed", 1, -24, 24));
+        addParameter(speed.set("Speed", 1, -32, 32));
         // int 0/1: the custom GUI's MultiToggle drives int or float, not bool
         addParameter(pause.set("Pause", 0, 0, 1));
         addParameter(sequence.set("Sequence", true));
@@ -314,6 +314,17 @@ public:
             if(it != sceneNames.end()) sceneIndex = (int)(it - sceneNames.begin());
             sceneWasRenamed(from, to);
         };
+        // Save as: the new scene is the loaded one. The pages the player holds go with it, and the
+        // manual scene (the node's Scene number) points at it in the new alphabetical list.
+        engine.sceneSavedAs = [this](const std::string& from, const std::string& to){
+            for(auto& im : scroller.heldImages()) if(im->scene == from) im->scene = to;
+            laneMemo.clear();
+            sceneNames.clear();
+            for(auto& [name, sc] : engine.scenes) sceneNames.push_back(name);
+            auto it = std::find(sceneNames.begin(), sceneNames.end(), engine.manualScene);
+            if(it != sceneNames.end()) sceneIndex = (int)(it - sceneNames.begin());
+            sceneWasRenamed(from, to);
+        };
         editor.newSession = [this](){ engine.newSession(); primePending = true; };
         // the size chosen in Stage > Look & harmony: the images are drawn at it AND the output
         // texture takes it (the node's Width / Height can still be set apart afterwards, e.g. to
@@ -324,6 +335,15 @@ public:
         editor.drawHeaderNode = [this](){ drawHeaderControls(); };
         editor.drawHeaderLine = [this](){ postCtl.drawHeaderLine(ctl, post); };
         editor.drawHeaderImage = [this](){ postCtl.drawHeaderImage(ctl); };
+        editor.drawScrollNode = [this](){ drawScrollControls(); };
+        editor.engineSound = &snd;
+        editor.drawGateNode = [this](){
+            ctl.check(tremoloOn, "Tremolo on");
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Lets the scenes' tremolo (a wobble of the opacity) act. Off: the opacity only follows\nthe strobe gate and the beat repeat's pulse.");
+            postCtl.drawOpacitySwitch(ctl);
+            forms::meter("Opacity", opacity, 0, 1, "%.2f");
+            ImGui::TextDisabled("gate %s   tremolo %.2f   repeat pulse %s", head.gate < 0.5f ? "dark" : "open", head.tremolo, head.repeatOpacity < 0.5f ? "dark" : "open");
+        };
         editor.setHardCut = [this](bool b){ hardCut = b; };
         editor.getHardCut = [this](){ return hardCut.get(); };
         editor.drawPostTab = [this](){ postCtl.draw(ctl, post); };
@@ -704,13 +724,15 @@ protected:   // (Forms GL Box derives from Forms Box)
         if(!postCtl.anyFx(l)) return fx;
         fx.hBlur = postCtl.hBlur[l]; fx.vBlur = postCtl.vBlur[l]; fx.trailLevel = postCtl.trailLevel[l];
         fx.trailPx = postCtl.trailBeats[l] * viewW / std::max(1.0, lenBeats);
+        fx.antiPx = postCtl.antiBeats[l] * viewW / std::max(1.0, lenBeats); fx.antiLevel = postCtl.antiLevel[l];
+        fx.trailLow = postCtl.trailLow[l]; fx.trailHigh = postCtl.trailHigh[l]; fx.antiLow = postCtl.antiLow[l]; fx.antiHigh = postCtl.antiHigh[l];
         fx.echoPx = postCtl.echoBeats[l] * viewW / std::max(1.0, lenBeats);
         fx.echoFeedback = postCtl.echoFeedback[l]; fx.echoMix = postCtl.echoMix[l]; fx.echoLow = postCtl.echoLow[l]; fx.echoHigh = postCtl.echoHigh[l];
         fx.maskAmount=postCtl.maskAmount[l];fx.maskWidth=postCtl.maskWidth[l];fx.maskHeight=postCtl.maskHeight[l];
         fx.maskBlur=postCtl.maskBlur[l];fx.maskContrast=postCtl.maskContrast[l];fx.maskThreshold=postCtl.maskThreshold[l];fx.maskInvert=postCtl.maskInvert[l];fx.maskSeed=postCtl.maskSeed[l];
         fx.maskSpeed=postCtl.maskAnimate[l]?postCtl.maskSpeed[l].get():0;
         fx.maskBeat=scroller.headerBeat;fx.maskHeaderX=head.headerPos;fx.maskPixelsPerBeat=viewW/std::max(1.0,lenBeats);
-        fx.maskPhase=(scroller.headerBeat+head.freeBeats+(head.repeatPx-head.lfoPx)/std::max(1.f,(float)viewW)*scroller.headerLen)*fx.maskSpeed;
+        fx.maskPhase=(scroller.headerBeat+head.stillBeats+(head.repeatPx-head.lfoPx)/std::max(1.f,(float)viewW)*scroller.headerLen)*fx.maskSpeed;
 
         return fx;
     }
@@ -904,12 +926,7 @@ protected:   // (Forms GL Box derives from Forms Box)
         ImGui::TableNextColumn();
         ImGui::SeparatorText("Transport");
         ImGui::PushItemWidth(-90 * z);
-        forms::paramCheck("Pause", pause); ctl.nodeMenu(pause.getEscapedName());
-        ImGui::SameLine();
         forms::paramCheck("Sequence", sequence); ctl.nodeMenu(sequence.getEscapedName());
-        ImGui::SameLine();
-        ctl.check(analogMode, "Analog");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Analog Mode");
         ImGui::SameLine();
         if(ImGui::Button("New PNG")) newPng.trigger();
         ctl.check(driveTransport, "Drive transport");
@@ -924,8 +941,7 @@ protected:   // (Forms GL Box derives from Forms Box)
         ImGui::SameLine();
         ImGui::TextDisabled(lane.onTimeline(this) ? (drivingTransport() ? "lane: read ahead" : "lane: live (drive the transport to place it exactly)") : "no scene lane");
 #endif
-        forms::paramSlider("Speed", speed, "%.2f"); ctl.nodeMenu(speed.getEscapedName());
-        ctl.slider(bpmAdd, "%.2f", "BPM Add");
+        ImGui::TextDisabled("Pause, Speed, BPM Add, Analog: Stage > Scroll");
         ctl.check(sessionLimit, "Session time limit");
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("On: the session ends after Max Minutes (the sequence goes off, no new images, Seq Fade fades the output), as in the installation.\nOff (default): images never stop by themselves.");
         ImGui::BeginDisabled(!sessionLimit);
@@ -965,12 +981,23 @@ protected:   // (Forms GL Box derives from Forms Box)
         ctl.slider(headerMin, "%.3f", "Sweep from");
         ctl.slider(headerMax, "%.3f", "Sweep to");
         ImGui::EndDisabled();
+        ImGui::TextDisabled("bar %d   header at %.0f px%s", actualBarOut.get() + 1, headerPosOut.get(), head.jumpPx != 0 ? "   (jump)" : head.lfoPx != 0 ? "   (LFO)" : head.repeatPx != 0 ? "   (repeat)" : "");
+    }
+
+    // Stage > Scroll, "every scene": whether and how fast the image scrolls (the node's parameters)
+    void drawScrollControls(){
+        forms::paramCheck("Pause", pause); ctl.nodeMenu(pause.getEscapedName());
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The image stands still (the header's effects may go on: the switch below)");
         ctl.check(runWhenStill, "Effects go on while paused");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("With the image standing still (Pause, or Speed 0) the timed effects keep going at the tempo:\nbeat repeat, strobe gate, the header LFO, the layers' animated masks.\n(Header jumps and tremolo always do.) When the image moves again they are back on its beat.\nOff: they stop with the image.");
-        ctl.check(tremoloOn, "Tremolo on");
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Lets the scenes' tremolo (a wobble of the opacity) act. Off: the opacity only follows\nthe beat-repeat pulse and the strobe gate.");
-        forms::meter("Opacity", opacity, 0, 1, "%.2f");
-        ImGui::TextDisabled("bar %d   header at %.0f px%s", actualBarOut.get() + 1, headerPosOut.get(), head.lfoPx != 0 ? "   (LFO)" : head.repeatPx != 0 ? "   (repeat)" : "");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("With the image standing still (Pause, or Speed 0) the timed effects keep going at the tempo:\nbeat repeat, strobe gate, the header LFO and jumps on the beat, the layers' animated masks.\n(Gliding header jumps and tremolo always do.) When the image moves again they are back on its own beat.\nOff: they stop with the image.");
+        forms::paramSlider("Speed", speed, "%.2f"); ctl.nodeMenu(speed.getEscapedName());
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("1 = at the tempo; 0 = still; negative = backwards. The scenes' speed modulation is added to it.");
+        ctl.slider(bpmAdd, "%.2f", "BPM Add");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Added to every scene's BPM: -1..1 = -999..+999 BPM");
+        ctl.check(analogMode, "Analog (pitch follows speed)");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Like a tape: faster scroll = higher pitch (an octave per doubling). Off: the pitch stays.");
+        forms::meter("Phase", phaseOut, 0, 1, "%.3f");
+        ImGui::TextDisabled("BPM %.1f   speed now %+.2f   pitch bend %+.2f", bpmOut.get(), clock.speedOut, pitchBend.get());
     }
 
     forms::Header head;
@@ -1247,8 +1274,21 @@ protected:   // (Forms GL Box derives from Forms Box)
                 auto& L = frame.layers[l];
                 L.active = haveCol[l];
                 L.level = snd.layers[l].level;
+                // the layer's settings: the engine's (every scene) with its scene layer's own on top
+                // (reverb, pan, spread, EQ, detune, lag: LayerDef::sound), read live from the scene
+                forms::SoundLayer eff = snd.layers[l];
+                if(imgs[l]){
+                    auto ls = engine.scenes.find(imgs[l]->scene);
+                    if(ls != engine.scenes.end() && l < (int)ls->second.layers.size() && ls->second.layers[l].sound.is_object())
+                        eff = forms::LayerSoundValues::from(ls->second.layers[l].sound).applyTo(eff);
+                }
+                L.detune = eff.detune; L.lag = eff.lag; L.attack = eff.attack;
                 // the reverb send: the scene's reverbAmt (Macro_2 → Macro_3 passed it through) x Reverb x scene x the layer's Reverb
-                L.send = ofClamp(forms::perfF(perf, "reverbAmt", 0.1119f) * soundCtl.reverbMult.get() * snd.layers[l].reverb, 0, 1);
+                // A scene layer with its own reverb amount: that is its send to the general reverb, as it is. The
+                // scene's Reverb, the engine's Reverb Mult and per-layer Reverb are factors on the scene's amount
+                // only, so they can all be at zero. The reverb itself (its time, its tone) is the general one.
+                L.send = eff.reverbSend >= 0 ? ofClamp(eff.reverbSend, 0, 1)
+                                             : ofClamp(forms::perfF(perf, "reverbAmt", 0.1119f) * soundCtl.reverbMult.get() * eff.reverb, 0, 1);
                 if(!haveCol[l]){ L.amps.clear(); continue; }
                 int h = (int)fbos[l]->getHeight();
                 const forms::Image& im0 = *imgs[l];
@@ -1302,14 +1342,17 @@ protected:   // (Forms GL Box derives from Forms Box)
                 k.scale = !im.scaleNotes.empty() ? im.scaleNotes : hv.scale;
                 k.q = forms::perfF(livePerf(imgs[l]), "scaleQuant", 0);
                 const auto& S = snd;
-                k.settings = {S.layers[l].pan, S.layers[l].spread, S.loudnessBlend, S.spreadLow, S.spreadHigh,
-                              S.duckBelow, S.duckDepth * sideChain, S.duckShape,S.duckFullBand?1.f:0.f};
+                k.settings = {eff.pan, eff.spread, S.loudnessBlend, S.spreadLow, S.spreadHigh,
+                              S.duckBelow, S.duckDepth * sideChain, S.duckShape,S.duckFullBand?1.f:0.f,
+                              eff.eqLow, eff.eqMid, eff.eqMidPitch, eff.eqHigh, eff.lowCut, eff.highCut,
+                              eff.loudness, eff.spreadLow, eff.spreadHigh, eff.duckDepth};
                 auto& K = layerKeys[l];
                 if(L.pitch.empty() || k.root != K.root || k.notegrid != K.notegrid || k.trans != K.trans || k.q != K.q || k.scale != K.scale || k.settings != K.settings){
                     K = k;
                     L.pitch = forms::partialPitches(k.root, lay, k.trans, k.scale, k.q);
-                    forms::partialGains(L.pitch, l, S, L.gl, L.gr);
-                    forms::SoundSettings ds = S; ds.duckDepth = S.duckDepth * sideChain;
+                    forms::SoundSettings ds = S; ds.layers[l] = eff;
+                    forms::partialGains(L.pitch, l, ds, L.gl, L.gr);
+                    ds.duckDepth = (eff.duckDepth >= 0 ? eff.duckDepth : S.duckDepth) * sideChain;
                     L.duckw = forms::imageDuckWeights(L.pitch, ds);
                     L.arraysVersion++;
                 }
@@ -1589,7 +1632,7 @@ protected:   // (Forms GL Box derives from Forms Box)
             if(withLook){
                 auto fx=layerFxSettings(layer,layerLen);
                 fx.hBlur *= (float)(layerLen*ppb/std::max(1,(int)viewW));
-                fx.trailPx=postCtl.trailBeats[layer]*(float)ppb;
+                fx.trailPx=postCtl.trailBeats[layer]*(float)ppb; fx.antiPx=postCtl.antiBeats[layer]*(float)ppb;
                 fx.echoPx=postCtl.fxOn?postCtl.echoBeats[layer]*(float)ppb:0.f;
                 fx.maskBeat=b0;fx.maskHeaderX=0;fx.maskPixelsPerBeat=ppb;
                 if(fx.any()) exportFx.process(lf,fx);
@@ -1638,7 +1681,7 @@ protected:   // (Forms GL Box derives from Forms Box)
         float k = (float)H / std::max(1, (int)viewH);   // the print's size over the live view's
         forms::LayerFxSettings fx = layerFxSettings(layer, 4.0 * bars);
         fx.hBlur *= (float)W / std::max(1, (int)viewW); fx.vBlur *= k; fx.maskBlur *= k;
-        fx.trailPx = postCtl.trailBeats[layer] * W / (4.0f * (float)bars);
+        fx.trailPx = postCtl.trailBeats[layer] * W / (4.0f * (float)bars); fx.antiPx = postCtl.antiBeats[layer] * W / (4.0f * (float)bars);
         fx.echoPx = postCtl.fxOn ? postCtl.echoBeats[layer] * W / (4.0f * (float)bars) : 0.f;
         fx.maskBeat=0;fx.maskHeaderX=0;fx.maskPixelsPerBeat=W/(4.f*(float)bars);
         if(fx.any()) exportFx.process(lf, fx);

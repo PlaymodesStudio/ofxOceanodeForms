@@ -147,6 +147,9 @@ public:
     std::function<void()> drawPlayControls;
     // Stage > Header: the node's header parameters, the header line, the stretch / opacity switches (drawn by the node)
     std::function<void()> drawHeaderNode, drawHeaderLine, drawHeaderImage;
+    std::function<void()> drawScrollNode, drawGateNode;   // Stage > Scroll / Gate: the node's parameters
+    bool drawScrollTab(Scene* sp);   // everything about the scroll: this scene's speed modulation | every scene's pause, speed, tempo
+    bool drawGateTab(Scene* sp);     // the opacity: this scene's strobe gate and tremolo | every scene's switches
     bool drawHeaderTab(Scene* sp);   // everything about the header: this scene's movement | every scene's place and look
     bool* useSetlist = nullptr;
     std::function<void(const std::string&)> playScene;   // set by the node: setlist off, this scene next
@@ -161,6 +164,8 @@ public:
     std::function<void(float)> drawKickMeter;   // set by the node: the kick strip's level now, with this threshold marked
     ofParameter<bool>* layerFxOn = nullptr;                 // the node's "Layer effects on"
     bool drawLayerFxScene(LayerDef& L, int layer);          // a scene layer's own effects (LayerDef::fx)
+    const SoundSettings* engineSound = nullptr;             // set by the node: the sound engine's settings now (what a layer without its own value gets)
+    bool drawLayerSoundScene(LayerDef& L, int layer, float sceneReverb);   // a scene layer's own sound (LayerDef::sound); sceneReverb: what a layer without its own amount gets
     bool auditioning() const { return auditionSwitch && *auditionSwitch; }
     // mute / solo (set by the node; performance state, not in the scene): bit 1 muted, bit 2 soloed
     std::function<int(int)> layerMS;
