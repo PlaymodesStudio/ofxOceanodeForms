@@ -28,10 +28,12 @@
 #if __has_include("ofxOceanodeSuperColliderConfig.h")
 #include "ofxOceanodeSuperColliderConfig.h"
 #endif
-#if defined(OFXOCEANODESC_HAS_TIMELINE) && OFXOCEANODESC_HAS_TIMELINE && __has_include("ofxOceanodeTimeline.h")
+#if defined(OFXOCEANODESC_HAS_TIMELINE) && OFXOCEANODESC_HAS_TIMELINE && __has_include("ofxOceanodeTimelineModel.h")
 #define FORMS_HAS_TIMELINE 1
 #include "ofxOceanodeContainer.h"
-#include "ofxOceanodeTimeline.h"
+// The timeline's data and its readers, not its manager: a change to the
+// manager does not recompile Forms.
+#include "ofxOceanodeTimelineModel.h"
 #endif
 
 namespace forms {
@@ -75,9 +77,8 @@ public:
         if(!container) return "";
         refreshIndex(container);
         int bestRow = -1; double bestStart = -1e18;
-        auto& manager = container->getTimelineManager();
         for(auto& src : sources){
-            const ofxOceanodeTimelineSequence* seq = manager.findTimeline(src.ref);
+            const ofxOceanodeTimelineSequence* seq = ofxOceanodeTimelineQuery::find(*container, src.ref);
             if(!seq) continue;
             const ofxOceanodeTimelineTrack* tr = seq->findTrack(src.track);
             if(!tr || tr->muted) continue;
@@ -171,7 +172,7 @@ private:
 #ifdef FORMS_HAS_TIMELINE
     // where the lane is: (timeline, track, binding) of every track bound to the gates, by id (looked
     // up on every read: the timeline may move its data), rebuilt twice a second
-    struct Source { ofxOceanodeTimelineManager::TimelineRef ref; std::string track, binding; };
+    struct Source { ofxOceanodeTimelineRef ref; std::string track, binding; };
     std::vector<Source> sources;
     float indexedAt = -10;
     void refreshIndex(ofxOceanodeContainer* container){
@@ -179,10 +180,8 @@ private:
         if(now - indexedAt < 0.5f) return;
         indexedAt = now;
         sources.clear();
-        auto& manager = container->getTimelineManager();
-        for(auto& ref : manager.allTimelines()){
+        for(const auto& [ref, seq] : ofxOceanodeTimelineQuery::timelines(*container)){
             if(!ref.canvas.empty() && ref.canvas != "Canvas" && ref.canvas != "0") continue;   // the root canvas's timelines
-            const ofxOceanodeTimelineSequence* seq = manager.findTimeline(ref);
             if(!seq) continue;
             for(size_t t = 0; t < seq->tracks.size(); t++)
                 for(auto& b : seq->tracks[t].bindings){
