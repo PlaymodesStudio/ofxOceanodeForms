@@ -2,3 +2,8 @@
 __pycache__/
 *.pyc
 a.out
+
+# Local backup folders
+synthdefs/CompiledSynthdefs_backup_*/
+tools/pre_*/
+tools/pending_after_build/
