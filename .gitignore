@@ -7,3 +7,8 @@ a.out
 synthdefs/CompiledSynthdefs_backup_*/
 tools/pre_*/
 tools/pending_after_build/
+
+# Local snapshots and staging (not part of the addon)
+tools/pre_*/
+tools/pending_after_build/
+synthdefs/CompiledSynthdefs_backup_*/
